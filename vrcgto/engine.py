@@ -1,0 +1,249 @@
+"""Tick loop: decide -> plan -> integrate -> Tier-A contention -> contact
+timers -> same-target completion resolution -> climb countdown.
+
+Determinism: fully deterministic given a seed. The RNG is consulted ONLY
+for exact same-target completion ties (closer robot otherwise wins).
+Completion groups are processed in min-robot-idx order, which is preserved
+by the mirror transform, so a single seed yields exactly mirrored matches.
+"""
+import math
+
+from .core import (DT, T_TICKS, V_MAX, A_LIN, W_MAX, A_ANG, WALL_LIM,
+                   GOAL_CARRY, STAKE_POS, STAKE_CAP, CORNERS, PROTECT_S,
+                   clamp, obb_overlap, score, check_invariants)
+
+
+def integrate(sim):
+    """Momentum-limited unicycle update + impenetrable-stop contention."""
+    prev = [(r.x, r.y, r.dirc, r.dirs) for r in sim.robots]
+    for r in sim.robots:
+        if r.climbing or r.climbed:
+            r.v = 0.0
+            r.w = 0.0
+            continue
+        r.v += clamp(r.v_des - r.v, -A_LIN * DT, A_LIN * DT)
+        r.w += clamp(r.w_des - r.w, -A_ANG * DT, A_ANG * DT)
+        a = r.w * DT
+        ca = math.cos(a)
+        sa = math.sin(a)
+        c = r.dirc
+        s = r.dirs
+        r.dirc = c * ca - s * sa
+        r.dirs = c * sa + s * ca
+        n = math.hypot(r.dirc, r.dirs)
+        r.dirc /= n
+        r.dirs /= n
+        r.x += r.v * r.dirc * DT
+        r.y += r.v * r.dirs * DT
+        if r.x > WALL_LIM:
+            r.x = WALL_LIM
+        elif r.x < -WALL_LIM:
+            r.x = -WALL_LIM
+        if r.y > WALL_LIM:
+            r.y = WALL_LIM
+        elif r.y < -WALL_LIM:
+            r.y = -WALL_LIM
+    # Tier A: oriented-rect overlap => both robots stop, zero displacement.
+    ground = [r for r in sim.robots if not (r.climbing or r.climbed)]
+    for _ in range(3):
+        hit = set()
+        for i in range(len(ground)):
+            for j in range(i + 1, len(ground)):
+                a = ground[i]
+                b = ground[j]
+                if obb_overlap(a.x, a.y, a.dirc, a.dirs,
+                               b.x, b.y, b.dirc, b.dirs):
+                    hit.add(a.idx)
+                    hit.add(b.idx)
+        if not hit:
+            break
+        for idx in hit:
+            r = sim.robots[idx]
+            r.x, r.y, r.dirc, r.dirs = prev[idx]
+            r.v = 0.0
+            r.w = 0.0
+
+
+def update_held(sim):
+    """Held goals ride at the rear clamp; held/loaded rings track carriers."""
+    for r in sim.robots:
+        if r.goal is not None:
+            g = sim.goals[r.goal]
+            g.x = r.x - GOAL_CARRY * r.dirc
+            g.y = r.y - GOAL_CARRY * r.dirs
+        for rid in r.rings:
+            sim.rings[rid].x = r.x
+            sim.rings[rid].y = r.y
+    for g in sim.goals:
+        for rid in g.rings:
+            sim.rings[rid].x = g.x
+            sim.rings[rid].y = g.y
+
+
+def _own_held_ring(sim, r):
+    for rid in r.rings:
+        if sim.rings[rid].color == r.alliance:
+            return rid
+    return None
+
+
+def apply_completion(sim, comp):
+    """Mutate state for a completion; returns True on success."""
+    kind, key, ridx, _d, macro = comp
+    r = sim.robots[ridx]
+    if kind == 'intake':
+        ring = sim.rings[key]
+        if ring.loose and r.ring_count() < 2:
+            ring.holder = ridx
+            r.rings.append(key)
+            macro.target = None
+            return True
+    elif kind == 'grab':
+        g = sim.goals[key]
+        if (g.possessed_by is None and r.goal is None
+                and not (g.corner == 'pos'
+                         and sim.time_left_s() <= PROTECT_S)):
+            g.possessed_by = ridx
+            r.goal = key
+            g.corner = None
+            macro.done = True
+            return True
+    elif kind == 'load':
+        rid = None
+        if r.goal is not None:
+            g = sim.goals[r.goal]
+            if len(g.rings) < 6:
+                rid = _own_held_ring(sim, r)
+        if rid is not None:
+            r.rings.remove(rid)
+            sim.rings[rid].holder = None
+            sim.rings[rid].on = ('goal', r.goal)
+            g.rings.append(rid)
+            return True
+    elif kind == 'stake':
+        name = key
+        if len(sim.stakes[name]) < STAKE_CAP[name]:
+            rid = _own_held_ring(sim, r)
+            if rid is not None:
+                r.rings.remove(rid)
+                ring = sim.rings[rid]
+                ring.holder = None
+                ring.on = ('stake', name)
+                ring.x, ring.y = STAKE_POS[name]
+                sim.stakes[name].append(rid)
+                return True
+    elif kind == 'placec':
+        if r.goal is not None:
+            g = sim.goals[r.goal]
+            cx, cy, sign = CORNERS[macro.cidx]
+            g.corner = sign
+            g.x = cx + (6.0 if cx < 0 else -6.0)
+            g.y = cy + (6.0 if cy < 0 else -6.0)
+            g.possessed_by = None
+            r.goal = None
+            macro.done = True
+            return True
+    elif kind == 'eject':
+        k = min(macro.k, r.ring_count())
+        for i in range(k):
+            rid = r.rings.pop()
+            ring = sim.rings[rid]
+            ring.holder = None
+            off = 8.0 + 8.0 + 4.0 * i      # rear offset + 8" + spacing
+            ring.x = clamp(r.x - off * r.dirc, -71.0, 71.0)
+            ring.y = clamp(r.y - off * r.dirs, -71.0, 71.0)
+        macro.done = True
+        return True
+    elif kind == 'high':
+        if r.climbed == 3 and not sim.stakes['high']:
+            rid = _own_held_ring(sim, r)
+            if rid is None and r.rings:
+                rid = r.rings[0]
+            if rid is not None:
+                r.rings.remove(rid)
+                ring = sim.rings[rid]
+                ring.holder = None
+                ring.on = ('stake', 'high')
+                ring.x, ring.y = STAKE_POS['high']
+                sim.stakes['high'].append(rid)
+                sim.high_owner = r.alliance
+                macro.done = True
+                return True
+    return False
+
+
+def resolve(sim):
+    """Same-target completion contention: closer robot wins; exact ties are
+    broken by the seeded RNG (the only RNG consumer in the whole sim)."""
+    if not sim.completions:
+        return
+    groups = {}
+    for comp in sim.completions:
+        gk = (comp[0], comp[1])
+        groups.setdefault(gk, []).append(comp)
+    order = sorted(groups, key=lambda gk: min(c[2] for c in groups[gk]))
+    for gk in order:
+        cands = sorted(groups[gk], key=lambda c: (c[3], c[2]))
+        final = []
+        i = 0
+        while i < len(cands):
+            j = i
+            while j + 1 < len(cands) and cands[j + 1][3] == cands[i][3]:
+                j += 1
+            block = cands[i:j + 1]
+            if len(block) > 1:
+                sim.rng.shuffle(block)
+            final.extend(block)
+            i = j + 1
+        for c in final:
+            if not apply_completion(sim, c):
+                c[4].prog = 0          # loser re-times from fresh contact
+    sim.completions = []
+
+
+def step(sim, strats):
+    """One 100 ms tick. strats: {'R': strategy, 'B': strategy}."""
+    for r in sim.robots:
+        if r.climbing:
+            continue                   # committed
+        m = strats[r.alliance].decide(sim, r)
+        cur = r.macro
+        if cur is None or cur.done or cur.aborted or cur.key != m.key:
+            r.macro = m
+    for r in sim.robots:
+        r.v_des = 0.0
+        r.w_des = 0.0
+        if r.climbing or r.macro is None:
+            continue
+        r.macro.plan(sim, r)
+    integrate(sim)
+    update_held(sim)
+    sim.completions = []
+    for r in sim.robots:
+        if r.climbing or r.macro is None:
+            continue
+        if not (r.macro.done or r.macro.aborted):
+            r.macro.update(sim, r)
+    resolve(sim)
+    update_held(sim)
+    for r in sim.robots:
+        if r.climbing:
+            tier, left = r.climbing
+            left -= 1
+            if left <= 0:
+                r.climbing = None
+                r.climbed = tier
+            else:
+                r.climbing = (tier, left)
+    sim.t += 1
+
+
+def run_match(sim, strat_red, strat_blue, seed=0, check=False):
+    """Run a full episode; returns (red_pts, blue_pts, margin)."""
+    sim.seed(seed)
+    strats = {'R': strat_red, 'B': strat_blue}
+    while sim.t < T_TICKS:
+        step(sim, strats)
+        if check and sim.t % 50 == 0:
+            check_invariants(sim)
+    return score(sim)
