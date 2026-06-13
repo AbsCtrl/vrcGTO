@@ -106,6 +106,33 @@ def obb_overlap(x1, y1, c1, s1, x2, y2, c2, s2, hl=HALF_L, hw=HALF_W):
     return True
 
 
+def obb_push(x1, y1, c1, s1, x2, y2, c2, s2, hl=HALF_L, hw=HALF_W):
+    """Push resolution for two overlapping robot rectangles: returns
+    (nx, ny, depth) with the unit direction from robot 1's center toward
+    robot 2's center and the minimum SAT overlap depth, or None if
+    separated. The center-line direction (rather than the min SAT axis) is
+    deliberately used so the result is invariant to argument order and to
+    object-ID relabeling: exactly mirror-symmetric collisions tie ALL the
+    SAT depths, and any axis pick would break the symmetry."""
+    axes = ((c1, s1), (-s1, c1), (c2, s2), (-s2, c2))
+    dx = x2 - x1
+    dy = y2 - y1
+    depth = None
+    for ax, ay in axes:
+        proj = dx * ax + dy * ay
+        r1 = hl * abs(ax * c1 + ay * s1) + hw * abs(-ax * s1 + ay * c1)
+        r2 = hl * abs(ax * c2 + ay * s2) + hw * abs(-ax * s2 + ay * c2)
+        dpt = r1 + r2 - abs(proj)
+        if dpt < 0.0:
+            return None
+        if depth is None or dpt < depth:
+            depth = dpt
+    d = math.hypot(dx, dy)
+    if d > 1e-9:
+        return (dx / d, dy / d, depth)
+    return (0.0, 1.0, depth)        # exactly concentric: degenerate
+
+
 class Ring:
     __slots__ = ('id', 'x', 'y', 'color', 'holder', 'on')
 

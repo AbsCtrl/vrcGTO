@@ -65,13 +65,15 @@ class Build:
             self.sim.stakes[name].append(rid)
 
     def corner_blockers(self):
-        """2 rings per corner, color = opposite of that side's alliance."""
-        for fx, fy, color in ((0, 0, 'B'), (0, 144, 'B'),
+        """2 rings per corner platform. Match video shows MIXED stacks (one
+        red + one blue per corner), inner ring colored like the far side."""
+        for fx, fy, inner in ((0, 0, 'B'), (0, 144, 'B'),
                               (144, 0, 'R'), (144, 144, 'R')):
+            outer = 'R' if inner == 'B' else 'B'
             ix = 1 if fx == 0 else -1
             iy = 1 if fy == 0 else -1
-            self.ring(fx + 5 * ix, fy + 5 * iy, color)
-            self.ring(fx + 10 * ix, fy + 10 * iy, color)
+            self.ring(fx + 6 * ix, fy + 6 * iy, inner)
+            self.ring(fx + 10 * ix, fy + 10 * iy, outer)
 
     def done(self, auton=0.0):
         self.sim.auton_margin = auton
@@ -162,5 +164,44 @@ def test_position():
     return b.done()
 
 
-CONFIGS = {'sym_default': sym_default, 'asym_rings': asym_rings,
-           'asym_goals': asym_goals, 'test_position': test_position}
+def video_start():
+    """Match start mapped from the 2025 Worlds HS Finals 2 video (overhead
+    cam) + MoA finals: corner stacks on every corner platform, two 4-ring
+    clusters straddling the auton line inside the ladder, ring rows on each
+    half, pairs flanking the alliance stakes, goal pairs at (48/96, 48/96)
+    plus the contested 5th goal ON the auton line on the positive side,
+    one preload per robot. x-mirror-symmetric with color swap."""
+    b = Build()
+    b.robot('R', 24, 48, 0, rings='R')
+    b.robot('R', 24, 96, 0, rings='R')
+    b.robot('B', 120, 48, 180, rings='B')
+    b.robot('B', 120, 96, 180, rings='B')
+    for x, y in ((48, 48), (96, 48), (48, 96), (96, 96), (72, 108)):
+        b.goal(x, y)
+    # ladder-center clusters straddling the auton line (contested)
+    for x, y, c in ((66, 88, 'R'), (78, 88, 'B'), (66, 92, 'B'),
+                    (78, 92, 'R'), (66, 56, 'R'), (78, 56, 'B'),
+                    (66, 52, 'B'), (78, 52, 'R')):
+        b.ring(x, y, c)
+    # pairs flanking the alliance stakes
+    for x, y, c in ((12, 84, 'B'), (24, 84, 'R'),
+                    (132, 84, 'R'), (120, 84, 'B')):
+        b.ring(x, y, c)
+    # rows on the negative half (y=24) and positive half (y=120)
+    for y in (24, 120):
+        for x, c in ((36, 'B'), (57, 'B'), (87, 'R'), (108, 'R')):
+            b.ring(x, y, c)
+        for x, c in ((39, 'R'), (60, 'R'), (84, 'B'), (105, 'B')):
+            b.ring(x, y - 3, c)
+    # singles just south of the ladder + mid-side pair
+    b.ring(66, 60, 'B')
+    b.ring(78, 60, 'R')
+    b.ring(24, 48, 'R')
+    b.ring(120, 48, 'B')
+    b.corner_blockers()
+    return b.done()
+
+
+CONFIGS = {'video_start': video_start, 'sym_default': sym_default,
+           'asym_rings': asym_rings, 'asym_goals': asym_goals,
+           'test_position': test_position}

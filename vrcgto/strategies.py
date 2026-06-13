@@ -49,18 +49,36 @@ def held_own(sim, r):
 
 
 def pick_stake(sim, r):
-    """Nearest wall stake with space; neutrals (cap 6, 300ms) preferred via
-    a +30in handicap on the own alliance stake. Opponent stake never legal."""
+    """Wall stake with space; neutrals (cap 6, 300ms) preferred via a +30in
+    handicap on the own alliance stake. The two neutral stakes are split by
+    robot index (a territory convention -- indices survive mirroring, so
+    this stays mirror-exact while breaking same-stake standoffs), and a
+    stake is skipped while an opponent is strictly closer to its approach
+    point. Opponent alliance stake never legal (SG10)."""
     own = 'red' if r.alliance == 'R' else 'blue'
+    my_neutral = 'n_top' if r.idx >= 2 else 'n_bottom'
     best = None
     bd = 1e18
     for name in ('n_bottom', 'n_top', own):
         if len(sim.stakes[name]) >= STAKE_CAP[name]:
             continue
         sx, sy = STAKE_POS[name]
-        d = hyp(r.x, r.y, sx, sy)
+        dr = hyp(r.x, r.y, sx, sy)
+        contested = False
+        for o in sim.robots:
+            if o.alliance == r.alliance or o.climbing or o.climbed:
+                continue
+            do = hyp(o.x, o.y, sx, sy)
+            if do < 26.0 and do <= dr:
+                contested = True
+                break
+        if contested:
+            continue
+        d = dr
         if name == own:
             d += 30.0
+        elif name != my_neutral:
+            d += 100.0              # decisive: territory split must route
         if d < bd:
             bd = d
             best = name
@@ -114,15 +132,18 @@ def corner_flow(sim, r, ci):
     return PlaceInCorner(ci)
 
 
-def nearest_opponent(sim, r):
+def nearest_opponent(sim, r, carriers_first=False):
+    """Nearest active opponent; carriers_first prefers goal carriers (the
+    high-value deny target seen throughout the match videos)."""
     best = None
-    bd = 1e18
+    bk = None
     for o in sim.robots:
         if o.alliance == r.alliance or o.climbing or o.climbed:
             continue
-        d = hyp(r.x, r.y, o.x, o.y)
-        if d < bd:
-            bd = d
+        pref = 1 if (carriers_first and o.goal is None) else 0
+        k = (pref, hyp(r.x, r.y, o.x, o.y))
+        if bk is None or k < bk:
+            bk = k
             best = o
     return best
 
@@ -143,19 +164,34 @@ class Strategy:
 
 
 class GreedyRings(Strategy):
-    """Grab a goal, vacuum own-color rings, load; wall stakes as overflow;
-    tier-2 climbs late."""
+    """Grab a goal, vacuum own-color rings, load; bank a filled goal in a
+    positive corner and cycle to the next; wall stakes as overflow; max
+    climbs (robot 0 races tier-3 + the high stake, robot 1 tier-2)."""
     name = 'greedy-rings'
 
     def decide(self, sim, r):
+        role = role_of(sim, r)
+        if r.climbed == 3:
+            if not sim.stakes['high'] and r.ring_count():
+                return ScoreHigh()
+            return Hold(10)
         if r.climbed:
             return Hold(10)
-        if sim.time_left_s() <= 13.0:
-            return Climb(2)
+        if role == 0:
+            if sim.time_left_s() <= 14.0:
+                return Climb(3)
+        elif sim.time_left_s() <= 13.0:
+            return Climb(3)          # macro fits the best tier to the clock
         if r.goal is None:
             g = nearest_free_goal(sim, r)
             if g is not None:
                 return GrabGoal(g.id)
+        if r.goal is not None:
+            n = len(sim.goals[r.goal].rings)
+            if n >= 4 or (n >= 2 and not any_loose_ring(sim, r.alliance)):
+                ci = pos_corner_for(sim, r, unoccupied=True)
+                if ci is not None:
+                    return corner_flow(sim, r, ci)
         if r.ring_count() < 2 and any_loose_ring(sim, r.alliance):
             return CollectRings(ZONE_ALL, r.alliance)
         if held_own(sim, r):
@@ -166,6 +202,9 @@ class GreedyRings(Strategy):
                 return ScoreOnStake(st)
         if r.ring_count() and not held_own(sim, r):
             return EjectRings(r.ring_count())
+        o = nearest_opponent(sim, r, carriers_first=True)
+        if o is not None:
+            return Block(o.idx)
         return Hold(5)
 
 
@@ -175,10 +214,12 @@ class GoalHoarder(Strategy):
     name = 'goal-hoarder'
 
     def decide(self, sim, r):
+        if r.climbed == 3 and not sim.stakes['high'] and r.ring_count():
+            return ScoreHigh()
         if r.climbed:
             return Hold(10)
-        if sim.time_left_s() <= 9.0:
-            return Climb(1)
+        if sim.time_left_s() <= 13.0:
+            return Climb(3)          # macro fits the best tier to the clock
         if r.goal is not None:
             ci = pos_corner_for(sim, r, unoccupied=True,
                                 role_split=role_of(sim, r))
@@ -201,26 +242,35 @@ class CornerCamper(Strategy):
     name = 'corner-camper'
 
     def decide(self, sim, r):
+        if r.climbed == 3 and not sim.stakes['high'] and r.ring_count():
+            return ScoreHigh()
         if r.climbed:
             return Hold(10)
-        if sim.time_left_s() <= 7.0:
-            return Climb(1)
+        if sim.time_left_s() <= 13.0:
+            return Climb(3)          # macro fits the best tier to the clock
         if role_of(sim, r) == 1:
-            o = nearest_opponent(sim, r)
+            o = nearest_opponent(sim, r, carriers_first=True)
             if o is not None:
                 return Block(o.idx)
             return Guard(own_side_sign(r) * 30.0, 0.0, 'fallback')
         camp = my_pos_goal(sim, r.alliance)
         if camp is not None and r.goal is None:
-            cands = []
+            # banked: now DENY the other positive corner -- park in its
+            # mouth so opponents cannot seat a goal there (push contention
+            # makes body-blocking real)
+            best = None
+            bd = -1.0
             for ci, (cx, cy, sign) in enumerate(CORNERS):
-                if sign == 'pos':
-                    cands.append((hyp(camp.x, camp.y, cx, cy), ci))
-            cands.sort()
-            cx, cy, _ = CORNERS[cands[0][1]]
-            gx = cx + (20.0 if cx < 0 else -20.0)
-            gy = cy + (20.0 if cy < 0 else -20.0)
-            return Guard(gx, gy, 'camp')
+                if sign != 'pos':
+                    continue
+                d = hyp(camp.x, camp.y, cx, cy)
+                if d > bd:
+                    bd = d
+                    best = ci
+            cx, cy, _ = CORNERS[best]
+            gx = cx + (13.0 if cx < 0 else -13.0)
+            gy = cy + (13.0 if cy < 0 else -13.0)
+            return Guard(gx, gy, 'deny-corner')
         if r.goal is None:
             g = nearest_free_goal(sim, r)
             if g is not None:
@@ -275,9 +325,15 @@ class Balanced(Strategy):
                     return LoadGoal()
                 if r.ring_count() and not held_own(sim, r):
                     return EjectRings(r.ring_count())
-                return Hold(5)
+                # holding a goal we can't corner (both + corners taken) and
+                # out of rings: use it as a denial asset -- shadow the
+                # nearest opponent carrier rather than idling on it
+                o = nearest_opponent(sim, r, carriers_first=True)
+                if o is not None:
+                    return Block(o.idx)
+                return Guard(own_side_sign(r) * 48.0, 0.0, 'hold-goal')
             keep = 1 if tl <= 30.0 else 0
-            if my_pos_goal(sim, r.alliance) is None:
+            if tl > 35.0:               # cycle onto the next goal mid-game
                 g = nearest_free_goal(sim, r)
                 if g is not None:
                     return GrabGoal(g.id)
@@ -287,12 +343,17 @@ class Balanced(Strategy):
                 st = pick_stake(sim, r)
                 if st is not None:
                     return ScoreOnStake(st, keep=keep)
+            o = nearest_opponent(sim, r, carriers_first=True)
+            if o is not None and tl > 20.0:
+                return Block(o.idx)
             return Hold(5)
-        # role 1: wall-stake scorer
+        # role 1: wall-stake scorer, denies carriers when out of work
+        if r.climbed == 3 and not sim.stakes['high'] and r.ring_count():
+            return ScoreHigh()
         if r.climbed:
             return Hold(10)
-        if tl <= 10.0:
-            return Climb(2)
+        if tl <= 11.0:
+            return Climb(3)          # macro fits the best tier to the clock
         if r.ring_count() < 2 and any_loose_ring(sim, r.alliance):
             return CollectRings(ZONE_ALL, r.alliance)
         if held_own(sim, r):
@@ -301,6 +362,9 @@ class Balanced(Strategy):
                 return ScoreOnStake(st)
         if r.ring_count() and not held_own(sim, r):
             return EjectRings(r.ring_count())
+        o = nearest_opponent(sim, r, carriers_first=True)
+        if o is not None:
+            return Block(o.idx)
         return Hold(5)
 
 

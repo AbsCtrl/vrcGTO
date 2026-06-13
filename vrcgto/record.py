@@ -11,7 +11,8 @@ from .configs import CONFIGS
 from .strategies import STRATEGIES
 
 _CORNER_CODE = {None: 0, 'pos': 1, 'neg': 2}
-CORNER_LABEL = {0: 'SW-', 1: 'SE-', 2: 'NW+', 3: 'NE+'}
+CORNER_LABEL = {0: 'red-side -', 1: 'blue-side -',
+                2: 'red-side +', 3: 'blue-side +'}
 
 
 def _zone_name(z):

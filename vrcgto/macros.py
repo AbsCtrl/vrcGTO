@@ -20,12 +20,16 @@ from .core import (DT, V_MAX, A_LIN, W_MAX, RING_REACH, GOAL_REACH,
                    clamp, heading_error)
 
 
-def drive_to(r, tx, ty, reverse=False):
-    """Unicycle pursuit toward (tx,ty); rear-first when reverse."""
+def drive_to(r, tx, ty, reverse=False, standoff=0.0):
+    """Unicycle pursuit toward (tx,ty); rear-first when reverse.
+
+    standoff: stop the CENTER this far short of the target (e.g. the intake
+    reach), instead of driving over it -- driving through the contact point
+    is what made robots orbit their targets and reset interaction timers."""
     dx = tx - r.x
     dy = ty - r.y
     dist = math.hypot(dx, dy)
-    if dist < 0.5:
+    if dist < 1e-9:
         r.v_des = 0.0
         r.w_des = 0.0
         return dist
@@ -36,10 +40,11 @@ def drive_to(r, tx, ty, reverse=False):
         ay = -ay
     e = heading_error(r.dirc, r.dirs, ax, ay, tiebreak=r.x)
     r.w_des = clamp(4.0 * e, -W_MAX, W_MAX)
-    if abs(e) > 1.0:
-        r.v_des = 0.0               # rotate in place first
+    eff = dist - standoff
+    if eff < 0.5 or abs(e) > 1.0:
+        r.v_des = 0.0               # hold standoff / rotate in place first
     else:
-        sp = min(V_MAX, math.sqrt(2.0 * A_LIN * dist))
+        sp = min(V_MAX, math.sqrt(2.0 * A_LIN * eff))
         if abs(e) > 0.3:
             sp = min(sp, 20.0)
         r.v_des = -sp if reverse else sp
@@ -112,7 +117,7 @@ class GrabGoal(Macro):
                 or (g.corner == 'pos' and sim.time_left_s() <= PROTECT_S)):
             self.aborted = True
             return
-        drive_to(r, g.x, g.y, reverse=True)
+        drive_to(r, g.x, g.y, reverse=True, standoff=8.5)
 
     def update(self, sim, r):
         g = sim.goals[self.gid]
@@ -128,19 +133,29 @@ class GrabGoal(Macro):
 
 
 class CollectRings(Macro):
-    """Intake nearest matching loose ring in zone until full / zone empty."""
+    """Intake nearest matching loose ring in zone until full / zone empty.
+
+    Contested rings deadlock two pushing robots head-on (each one's target
+    is behind the other); after STALL_TICKS without closing distance the
+    ring is banned and the next-nearest is chosen -- the disengage-and-
+    reroute real drivers do."""
+
+    STALL_TICKS = 30                 # 3s without progress -> reroute
 
     def __init__(self, zone, color):
         self.key = ('collect', zone.key, color)
         self.zone = zone
         self.color = color          # 'R' | 'B' | 'any'
         self.target = None
+        self.banned = set()
+        self.best_d = 1e18
+        self.stall = 0
 
     def _pick(self, sim, r):
         best = None
         bd = 1e18
         for ring in sim.rings:
-            if not ring.loose:
+            if not ring.loose or ring.id in self.banned:
                 continue
             if self.color != 'any' and ring.color != self.color:
                 continue
@@ -163,7 +178,17 @@ class CollectRings(Macro):
         if tgt.id != self.target:
             self.target = tgt.id
             self.prog = 0
-        drive_to(r, tgt.x, tgt.y)
+            self.best_d = 1e18
+            self.stall = 0
+        d = drive_to(r, tgt.x, tgt.y, standoff=6.5)
+        if d < self.best_d - 0.5:
+            self.best_d = d
+            self.stall = 0
+        else:
+            self.stall += 1
+            if self.stall > self.STALL_TICKS:
+                self.banned.add(tgt.id)
+                self.target = None
 
     def update(self, sim, r):
         if self.target is None:
@@ -231,10 +256,13 @@ class ScoreOnStake(Macro):
     """Score held own-color rings on a wall stake, one ring per timer cycle.
     keep=N reserves N rings (e.g. for the high stake later)."""
 
+    STALL_TICKS = 120                # give up after 12s without scoring
+
     def __init__(self, name, keep=0):
         self.key = ('stake', name, keep)
         self.name = name
         self.keep = keep
+        self.stall = 0
 
     def plan(self, sim, r):
         held_own = [rid for rid in r.rings
@@ -242,6 +270,10 @@ class ScoreOnStake(Macro):
         if (len(sim.stakes[self.name]) >= STAKE_CAP[self.name]
                 or len(held_own) <= self.keep):
             self.done = True
+            return
+        self.stall += 1
+        if self.stall > self.STALL_TICKS:
+            self.aborted = True      # contested/blocked: re-plan elsewhere
             return
         sx, sy = STAKE_POS[self.name]
         nx, ny = STAKE_INWARD[self.name]
@@ -270,18 +302,27 @@ class ScoreOnStake(Macro):
         self.prog += 1
         if self.prog >= need:
             self.prog = 0
+            self.stall = 0
             sim.completions.append(('stake', self.name, r.idx, d, self))
 
 
 class PlaceInCorner(Macro):
     """Reverse the held goal into a corner; corner must be clear of rings."""
 
+    STALL_TICKS = 120                # blocked by a camper: re-plan after 12s
+
     def __init__(self, cidx):
         self.key = ('place', cidx)
         self.cidx = cidx
+        self.stall = 0
+        self.mode = 'dock'
 
     def plan(self, sim, r):
         if r.goal is None:
+            self.aborted = True
+            return
+        self.stall += 1
+        if self.stall > self.STALL_TICKS:
             self.aborted = True
             return
         cx, cy, _sign = CORNERS[self.cidx]
@@ -289,9 +330,27 @@ class PlaceInCorner(Macro):
             if ring.loose and hyp(ring.x, ring.y, cx, cy) <= CORNER_ZONE_R:
                 self.aborted = True
                 return
-        ix = 8.0 if cx < 0 else -8.0
-        iy = 8.0 if cy < 0 else -8.0
-        drive_to(r, cx + ix, cy + iy, reverse=True)
+        ix = 1.0 if cx < 0 else -1.0
+        iy = 1.0 if cy < 0 else -1.0
+        tox = cx - r.x
+        toy = cy - r.y
+        d = math.hypot(tox, toy)
+        cosf = (r.dirc * tox + r.dirs * toy) / d if d > 1e-9 else 0.0
+        # nose toward the corner up close (e.g. after clearing blockers)
+        # cannot back the goal in -- pull out nose-first, then dock in
+        # reverse. Wide hysteresis on the mode switch, otherwise the two
+        # rotation targets chatter across the switching boundary forever.
+        if self.mode == 'dock' and cosf > 0.6 and d < 30.0:
+            self.mode = 'stage'
+        elif self.mode == 'stage' and (cosf < -0.6 or d >= 30.0):
+            self.mode = 'dock'
+        if self.mode == 'stage':
+            drive_to(r, cx + ix * 36.0, cy + iy * 36.0)
+        else:
+            # aim the rear at the corner POINT; the wall clamp stops the
+            # center ~11.5" out while keeping the rear (and the 13"-trailing
+            # goal) pressed into the corner -> within CORNER_PLACE_R
+            drive_to(r, cx, cy, reverse=True)
 
     def update(self, sim, r):
         if r.goal is None:

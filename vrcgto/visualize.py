@@ -27,7 +27,9 @@ FIELD_JS = r'''
 const S = 4, FW = 144 * S;
 const RED = "#e05555", BLUE = "#5b8dee", GOLD = "#c9a227";
 function px(x){ return (x + 72) * S; }
-function py(y){ return (72 - y) * S; }
+// matches the match-video orientation: negative/audience side at the top,
+// positive corners at the bottom
+function py(y){ return (y + 72) * S; }
 function ringColor(c){ return c === "R" ? RED : BLUE; }
 const F_CORNERS = [[-72,-72,2],[72,-72,2],[-72,72,1],[72,72,1]];
 const F_STAKES = {red:[-72,0,1,0], blue:[72,0,-1,0],
@@ -60,7 +62,7 @@ function drawField(g, fr, alliances){
                px(c[0] + sx * 7) - 4, py(c[1] + sy * 7) + 5);
   });
   g.strokeStyle = "#8a93a0"; g.lineWidth = 2;
-  g.strokeRect(px(-24), py(24), 48 * S, 48 * S);
+  g.strokeRect(px(-24), py(-24), 48 * S, 48 * S);
   g.setLineDash([6, 6]); g.lineWidth = 1;
   g.beginPath(); g.moveTo(px(0), 0); g.lineTo(px(0), FW); g.stroke();
   g.setLineDash([]);

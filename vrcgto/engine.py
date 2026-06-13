@@ -10,12 +10,25 @@ import math
 
 from .core import (DT, T_TICKS, V_MAX, A_LIN, W_MAX, A_ANG, WALL_LIM,
                    GOAL_CARRY, STAKE_POS, STAKE_CAP, CORNERS, PROTECT_S,
-                   clamp, obb_overlap, score, check_invariants)
+                   clamp, obb_push, score, check_invariants)
+
+
+def _wall_clamp(r):
+    if r.x > WALL_LIM:
+        r.x = WALL_LIM
+    elif r.x < -WALL_LIM:
+        r.x = -WALL_LIM
+    if r.y > WALL_LIM:
+        r.y = WALL_LIM
+    elif r.y < -WALL_LIM:
+        r.y = -WALL_LIM
 
 
 def integrate(sim):
-    """Momentum-limited unicycle update + impenetrable-stop contention."""
-    prev = [(r.x, r.y, r.dirc, r.dirs) for r in sim.robots]
+    """Momentum-limited unicycle update + push contention (Tier-B-lite):
+    overlapping robots are separated along the minimum-translation axis,
+    half each, so a driving robot shoves a stationary one instead of both
+    freezing. Impenetrable, no pins, defense = occupation + displacement."""
     for r in sim.robots:
         if r.climbing or r.climbed:
             r.v = 0.0
@@ -35,33 +48,31 @@ def integrate(sim):
         r.dirs /= n
         r.x += r.v * r.dirc * DT
         r.y += r.v * r.dirs * DT
-        if r.x > WALL_LIM:
-            r.x = WALL_LIM
-        elif r.x < -WALL_LIM:
-            r.x = -WALL_LIM
-        if r.y > WALL_LIM:
-            r.y = WALL_LIM
-        elif r.y < -WALL_LIM:
-            r.y = -WALL_LIM
-    # Tier A: oriented-rect overlap => both robots stop, zero displacement.
+        _wall_clamp(r)
     ground = [r for r in sim.robots if not (r.climbing or r.climbed)]
-    for _ in range(3):
-        hit = set()
+    for _ in range(4):
+        moved = False
         for i in range(len(ground)):
             for j in range(i + 1, len(ground)):
                 a = ground[i]
                 b = ground[j]
-                if obb_overlap(a.x, a.y, a.dirc, a.dirs,
-                               b.x, b.y, b.dirc, b.dirs):
-                    hit.add(a.idx)
-                    hit.add(b.idx)
-        if not hit:
+                mtv = obb_push(a.x, a.y, a.dirc, a.dirs,
+                               b.x, b.y, b.dirc, b.dirs)
+                if mtv is None:
+                    continue
+                nx, ny, depth = mtv
+                half = depth * 0.5 + 0.05
+                a.x -= nx * half
+                a.y -= ny * half
+                b.x += nx * half
+                b.y += ny * half
+                a.v *= 0.7            # contact scrubs speed
+                b.v *= 0.7
+                _wall_clamp(a)
+                _wall_clamp(b)
+                moved = True
+        if not moved:
             break
-        for idx in hit:
-            r = sim.robots[idx]
-            r.x, r.y, r.dirc, r.dirs = prev[idx]
-            r.v = 0.0
-            r.w = 0.0
 
 
 def update_held(sim):

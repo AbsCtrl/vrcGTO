@@ -14,6 +14,34 @@ Still open: 5 timing numbers (v_lin, v_ang, t_place, t_descore, t_climb), zone g
 
 Pure-stdlib Python (3.11+). ENVIRONMENT layer only (rules + physics, calibrated never trained); the AGENT layer is 4 scripted macro-policies standing in for the later learned joint policy.
 
+**Phase 1.5 (video-grounded update):** starting positions and mid-game
+behavior are now calibrated against two real match videos (2025 Worlds HS
+Finals 2 overhead cam + MoA signature finals): the `video_start` config maps
+the real field setup (corner platform stacks, ladder-center ring clusters on
+the auton line, half-field ring rows, stake-flank pairs, the contested 5th
+goal on the line, preloads); contention upgraded from stop-freeze to
+**push (Tier-B-lite)** — overlapping robots separate along the center line,
+so shoving/denial work and pins are impossible; navigation stops at contact
+standoff instead of orbiting targets (the old circling); goals get banked in
+positive corners; both neutral wall stakes get scored (index-keyed territory
+split so the two scorers don't deadlock on the same stake); endgame has real
+T3 + high-stake races.
+
+**Phase 1.6 (realism pass against the official score breakdown):** three
+fixes driven by watching replays + the Worlds Finals-2 score table (43–44,
+decided by a single T3 climb worth 12). (1) **Climbs** — every strategy now
+requests `Climb(3)` in the endgame and the macro auto-fits the best tier the
+clock allows, instead of defaulting to a T1 climb + 6s idle. (2) **Corner
+docking** — `PlaceInCorner` aims the rear at the corner *point* and uses a
+`dock`/`stage` hysteresis so the goal actually seats inside the 10" placement
+radius (was wedging at the wall mis-oriented and never placing); goals are
+now banked in **80/80** matchups (vs 65). (3) **Neutral stakes** scored in
+48/80 (the rest are goal-hoarder/corner-camper mirror matchups that bank +
+deny by design). A held goal that can't be cornered (both + corners taken)
+is now carried as a **denial asset** (shadow the nearest opponent carrier)
+rather than idled on. Validated against the real score table: + corners 5–6
+rings, negative corners untouched, T3 climb match-deciding — all reproduced.
+
 ## Run
 
 ```
@@ -30,8 +58,9 @@ python -m vrcgto.visualize        # match explorer app -> viz/app.html
 (one recording per matchup, lazy-loaded by script tag, so it works straight
 from `file://` — no server, no dependencies). Three panels:
 
-- **Left — examples menu:** all 64 matchups grouped by config, each with its
-  final-margin badge (red = red alliance wins, blue = blue). Click to load.
+- **Left — examples menu:** all 80 matchups grouped by config (video_start
+  first), each with its final-margin badge (red = red alliance wins, blue =
+  blue). Click to load.
   Below: the two mirror-pair pages (the antisymmetry unit test live —
   C and mirror(C) side by side, chart overlaying margin(C) with
   −margin(mirror C), exact-zero check across every tick).
@@ -70,7 +99,26 @@ Internally everything lives in **centered coordinates** ([−72,72]², field xy 
 - **Symmetric start antisymmetry:** off-diagonal exact (max |m(a,b)+m(b,a)| = 0.0). Self-play cells show ±3 "tiebreak noise" — both alliances reach an *exactly* mirrored race for the last center goal and the spec's seeded random draw picks a winner; the mirror unit test still passes exactly.
 - **Test position** reads blue-favored (mostly negative margins; static ring lead is blue +6), matching its design intent — and `balanced` as red still flips it to +10/+8 vs ring-centric blues, i.e. the position is live, not decided.
 
+## Field orientation
+
+The renderer matches the match-video orientation: red wall left, blue wall
+right, auton line vertical, negative/audience corners at the TOP, positive
+corners at the BOTTOM (the "+" markings visible on the Worlds corner guards).
+
 ## Spec adaptations & flagged assumptions (single source: `vrcgto/core.py`)
+
+- **Corner blocker rings (video override):** the original spec said each
+  corner holds 2 rings of the side's OPPOSITE color; the videos show MIXED
+  stacks (one red + one blue per corner platform). Video wins.
+- **Push contention replaces stop-freeze (user-directed Tier-B-lite):**
+  separation along the center-to-center line with the min-SAT depth — chosen
+  over the true MTV axis deliberately, because exactly mirror-symmetric
+  collisions tie ALL the SAT depths and any axis pick is argument-order /
+  label dependent. Center-line push is order-invariant and mirror-exact.
+- **Harness checks:** engine fairness is certified by the EXACT mirror
+  invariant (margin(C) == -margin(mirror C)); the old color-swap closure on
+  sym_default is reported as a diagnostic only, since strategies now use
+  robot-index territory conventions (mirror-exact but label-asymmetric).
 
 - **[CONFIRM] corner ± layout:** assumed positive corners on the far side (field y=144), negative on the audience side (y=0). One constant to flip.
 - **[CONFIRM] climb totals:** treated as TOTAL time from ground (100 ms / 4 s / 8 s), committed and immobile; tier auto-downgrades if the clock can't fit the request.

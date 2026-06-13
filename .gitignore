@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 viz/
+frames/
+*.mp4
