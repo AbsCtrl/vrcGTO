@@ -669,7 +669,7 @@ def build_app(outdir):
                 entries.append({'cfg': cfg, 'red': red, 'blue': blue,
                                 'key': key, 'file': fname,
                                 'margin': rec['frames'][-1]['m']})
-        print(f'  recorded {cfg} (16 matchups)')
+        print(f'  recorded {cfg} ({len(STRATEGIES) ** 2} matchups)')
     mirrors = []
     for cfg, red, blue in MIRROR_EXAMPLES:
         p = write_replay(outdir, cfg, red, blue, mirror=True)

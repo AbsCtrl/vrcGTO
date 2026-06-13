@@ -42,12 +42,30 @@ is now carried as a **denial asset** (shadow the nearest opponent carrier)
 rather than idled on. Validated against the real score table: + corners 5–6
 rings, negative corners untouched, T3 climb match-deciding — all reproduced.
 
+**Phase 2 (rules-correct scoring + holistic GTO agent):** audited `score()`
+against the official **HighStakes-3.0.pdf**. One real bug: **negative corners**
+were scored ×0; the manual (SC6b) makes them a *negator* — a goal in a
+negative corner scores 0 for its own rings AND subtracts each ring's base
+value (top −3, normal −1) from that ring-color alliance's other ring points,
+floored at 0, with Climb/Auton protected. So a negative corner is a **descore
+weapon** (manual example: a +11 alliance drops to +1 when its loaded goal is
+pushed into one). Everything else verified correct (top ring 3, + corner ×2,
+climb 3/6/12, high stake 6 + 2/climbed-robot). New mechanics: **SG11**
+(positive corners can't be placed/scored/contacted in the last 30s),
+**stealing** unattended cornered goals, and **descoring**. New **`gto`**
+strategy: a holistic, value-driven agent that each tick scores every
+available macro by marginal points × scarcity ÷ travel and takes the best
+(no fixed task order) — the hand-built seed of the eventual trained critic
+V(s). It beats all four archetypes on average (+3 to +7) while still losing
+specific positions (17W-2L-1T), and stays mirror-exact.
+
 ## Run
 
 ```
-python -m vrcgto.harness          # round-robin non-triviality report (~3 s)
-python tests\test_antisymmetry.py # exact mirror invariant, all configs
-python tests\test_scoring.py      # SC1 scoring + possession invariants
+python -m vrcgto.harness          # 125-match report + gto agent (~7 s)
+python tests\test_antisymmetry.py # exact mirror invariant, incl. gto
+python tests\test_scoring.py      # SC1 scoring incl. negative-corner negator
+python tests\test_behavior.py     # corners, stakes, climbs, steal+descore
 python tests\debug_mirror.py      # lockstep mirror diff (debug tool)
 python -m vrcgto.visualize        # match explorer app -> viz/app.html
 ```
@@ -83,21 +101,30 @@ One standalone page instead: `python -m vrcgto.visualize CONFIG RED BLUE
 |---|---|
 | `vrcgto/core.py` | constants, state schema (Ring/Goal/Robot/Sim), scoring (SC1), exact mirror transform |
 | `vrcgto/macros.py` | macro-action set: GrabGoal, CollectRings, EjectRings, LoadGoal, ScoreOnStake, PlaceInCorner, Climb, ScoreHigh, Block/Guard/Hold (deny/tempo placeholders) |
-| `vrcgto/engine.py` | 100 ms tick loop: decide → plan → integrate (momentum unicycle) → Tier-A contention (SAT, both stop) → contact-gated timers → same-target completion resolution (closer wins, exact tie = seeded draw) |
-| `vrcgto/strategies.py` | greedy-rings, goal-hoarder, corner-camper, balanced |
-| `vrcgto/configs.py` | symmetric start, 2 asymmetric configs, the spec test position |
-| `vrcgto/harness.py` | all matchups × all configs, dominance + margin-variation + antisymmetry checks |
+| `vrcgto/engine.py` | 100 ms tick loop: decide → plan → integrate (momentum unicycle) → push contention (SAT MTV, center-line) → contact-gated timers → completion resolution (closer wins, exact tie = seeded draw) → SG11 gating |
+| `vrcgto/strategies.py` | 4 archetypes (greedy-rings, goal-hoarder, corner-camper, balanced) + **gto** holistic value-driven agent |
+| `vrcgto/configs.py` | video_start + symmetric + 2 asymmetric + the spec test position |
+| `vrcgto/harness.py` | all matchups × all configs; non-triviality over the archetypes, gto reported separately |
 
 ## Determinism & the antisymmetry invariant
 
 Internally everything lives in **centered coordinates** ([−72,72]², field xy minus 72) with headings as **unit vectors**, so mirroring is pure sign-negation — exact in IEEE float. `margin(C) == -margin(mirror(C))` holds **exactly** (`==`, not approx) for every config including the test position. The RNG is consulted only for exact same-target completion ties; draws are index-based so one seed yields exactly mirrored matches. One real subtlety: when a pursuit target sits exactly behind the robot, `atan2`'s ±π sign comes from signed-zero luck that does not mirror — the turn direction there is chosen from the first nonzero odd-under-mirror sign (heading-x, aim-x, robot-x).
 
-## Harness result (seed 0): SUCCESS
+## Harness result (seed 0): SUCCESS (125 matches)
 
-- **No uniformly dominant strategy.** `balanced` is best on average (head-to-head +4.0/+10.1/+15.4) but `greedy-rings` beats it ±18 on the symmetric start — the optimal line depends on the position, which is the property the engine needs.
-- **Margins move with position:** 12/12 matchups have a spread ≥ 4 pts across configs (e.g. greedy-vs-balanced ranges +18 … −30).
-- **Symmetric start antisymmetry:** off-diagonal exact (max |m(a,b)+m(b,a)| = 0.0). Self-play cells show ±3 "tiebreak noise" — both alliances reach an *exactly* mirrored race for the last center goal and the spec's seeded random draw picks a winner; the mirror unit test still passes exactly.
-- **Test position** reads blue-favored (mostly negative margins; static ring lead is blue +6), matching its design intent — and `balanced` as red still flips it to +10/+8 vs ring-centric blues, i.e. the position is live, not decided.
+- **No uniformly dominant archetype.** Among the four baselines the best
+  line depends on the position (e.g. `greedy-rings` and `balanced` trade the
+  lead across configs) — the property the engine needs.
+- **Margins move with position:** 12/12 archetype matchups have a spread
+  ≥ 4 pts across configs.
+- **Mirror invariant exact:** `margin(C) == -margin(mirror C)` to the bit
+  for every config and matchup, gto included (the self-play diagonal shows
+  small label-asymmetry from index-keyed territory conventions, reported as
+  a diagnostic — the mirror invariant is the fairness certificate).
+- **The `gto` agent** beats every archetype on average (+7.1 greedy, +5.8
+  hoarder, +3.0 camper, +7.4 balanced) but goes **17W-2L-1T** across
+  (archetype, config) cells — strong yet still beatable in specific
+  positions, so play stays position-dependent rather than solved.
 
 ## Field orientation
 
@@ -120,12 +147,32 @@ corners at the BOTTOM (the "+" markings visible on the Worlds corner guards).
   sym_default is reported as a diagnostic only, since strategies now use
   robot-index territory conventions (mirror-exact but label-asymmetric).
 
-- **[CONFIRM] corner ± layout:** assumed positive corners on the far side (field y=144), negative on the audience side (y=0). One constant to flip.
-- **[CONFIRM] climb totals:** treated as TOTAL time from ground (100 ms / 4 s / 8 s), committed and immobile; tier auto-downgrades if the clock can't fit the request.
-- **[CONFIRM] high stake "+2/climb":** implemented as +2 per climbed robot of the owning alliance, on top of top-ring 3 + bonus 3.
-- **Neutral-stake 2″ rule adapted:** "robot center within 2″ of the stake" is unreachable against a wall with a 17×15 footprint; implemented as |lateral offset along wall| ≤ 2″ AND center within 15″.
-- Phase-1 simplifications: ladder region is drive-through (climb just requires proximity); loose goals are not obstacles; climbing/climbed robots are non-colliding; corner seat time 200 ms (unspecced); rings score to their own color's alliance.
+- **Scoring verified against HighStakes-3.0.pdf** (resolves the earlier
+  [CONFIRM] flags): top ring **3** (SC4); positive corner **×2** → rings 2,
+  top 6 (SC6a); **negative corner = negator** (SC6b, see Phase 2 above);
+  climb L1/L2/L3 = **3/6/12**; high-stake ring **6** (top 3 + bonus 3) **+ 2
+  per climbed robot** of the owning alliance (SC9); SG11 protects positive
+  corners in the last **30 s**. Corner layout: two positive + two negative,
+  grouped one type per side (mirror-symmetric) — matches the manual's
+  "same side" layout; the renderer puts + corners at the bottom.
+- **Climb totals:** TOTAL time from ground (100 ms / 4 s / 8 s), committed
+  and immobile; tier auto-downgrades if the clock can't fit the request.
+- **Auton** is still modeled as a starting-margin seed (the real Auton Bonus
+  is 3 pts to the auton winner); not simulated, per the original spec.
+- **Neutral-stake 2″ rule adapted:** "robot center within 2″ of the stake"
+  is unreachable against a wall with a 17×15 footprint; implemented as
+  |lateral offset along wall| ≤ 2″ AND center within 15″.
+- Simplifications: ladder region is drive-through (climb requires proximity);
+  loose goals are not obstacles; climbing/climbed robots are non-colliding;
+  corner seat time 200 ms (unspecced).
 
-## Tier-A contention semantics (deliberate, revisit in Tier B)
+## Contention semantics (Tier-B-lite push)
 
-Overlap = both robots stop with zero displacement, full pose revert. A blocker that stays in contact pins both robots — `Block` is therefore strong lane-denial with no push-through; that is the documented Tier-A behavior, and the projected-force push (Tier B) and clamp-strip/SG9 legality (Tier C) hooks are where it gets resolved.
+Overlap is resolved by separating robots along their **center-to-center
+line** by the minimum SAT depth (half each), so a driving robot shoves a
+parked one and pins are impossible — `Block`/`Guard` are real lane-denial
+with push-through. The center-line direction (not the min-SAT axis) is
+deliberate: exactly mirror-symmetric collisions tie all SAT depths and any
+axis pick would be label-dependent, breaking antisymmetry. Projected-force
+modeling (true Tier B) and clamp-strip/SG9 legality (Tier C) remain future
+work.

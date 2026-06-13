@@ -251,31 +251,59 @@ class Sim:
         return m
 
 
-def container_points(sim, ring_ids, pts, mult=1):
+def ring_base(i, n):
+    """Base value of ring i (0=bottom) on a stake holding n rings: the top
+    ring (furthest from base) is 3, all others 1 (SC4)."""
+    return 3 if i == n - 1 else 1
+
+
+def container_points(sim, ring_ids, pts, mult=1, only_color=None):
+    """Add ring values for one container to pts. mult doubles for a positive
+    corner. only_color (for Alliance Wall Stakes, SG10) ignores opposite-
+    color rings: they score for nobody. Returns total points added."""
     n = len(ring_ids)
     for i, rid in enumerate(ring_ids):
         c = sim.rings[rid].color
-        pts[c] += (3 if i == n - 1 else 1) * mult
+        if only_color is not None and c != only_color:
+            continue
+        pts[c] += ring_base(i, n) * mult
 
 
 def score(sim):
     """Single source of truth, evaluated at match end (SC1).
-    Returns (red_pts, blue_pts, margin) with margin = R - B + auton seed."""
-    pts = {'R': 0.0, 'B': 0.0}
+    Returns (red_pts, blue_pts, margin) with margin = R - B + auton seed.
+
+    Ring points (SC6): positive-corner goals double; a negative-corner goal
+    scores 0 for its own rings AND subtracts each ring's base value from
+    that ring-color alliance's other ring points (top -3, normal -1). Each
+    alliance's ring-point subtotal floors at 0; Climb points, the High Stake
+    per-climb bonus, and the Autonomous seed are protected from the negator
+    (SC6biii) and added afterward."""
+    ring = {'R': 0.0, 'B': 0.0}
     for g in sim.goals:
-        mult = 2 if g.corner == 'pos' else (0 if g.corner == 'neg' else 1)
-        container_points(sim, g.rings, pts, mult)
-    for name in ('red', 'blue', 'n_bottom', 'n_top', 'high'):
-        container_points(sim, sim.stakes[name], pts)
+        if g.corner == 'neg':
+            n = len(g.rings)
+            for i, rid in enumerate(g.rings):
+                ring[sim.rings[rid].color] -= ring_base(i, n)
+        else:
+            container_points(sim, g.rings, ring,
+                             2 if g.corner == 'pos' else 1)
+    container_points(sim, sim.stakes['red'], ring, only_color='R')
+    container_points(sim, sim.stakes['blue'], ring, only_color='B')
+    for name in ('n_bottom', 'n_top', 'high'):
+        container_points(sim, sim.stakes[name], ring)
+    # High Stake ring: the +3 bonus on top of its Top-Ring 3 (SC9) is ring
+    # value; the +2/climb is climb-protected and added after the floor.
     if sim.stakes['high'] and sim.high_owner:
-        own = sim.high_owner
-        # high-stake ring already scored 3 as top ring above; add bonus 3
-        # + 2 per climbed robot of the owning alliance (SC9) [CONFIRM]
-        climbs = sum(1 for r in sim.robots
-                     if r.alliance == own and r.climbed > 0)
-        pts[own] += 3 + 2 * climbs
+        ring[sim.high_owner] += 3
+    pts = {'R': max(0.0, ring['R']), 'B': max(0.0, ring['B'])}
     for r in sim.robots:
         pts[r.alliance] += CLIMB_PTS[r.climbed]
+    if sim.stakes['high'] and sim.high_owner:
+        own = sim.high_owner
+        climbs = sum(1 for r in sim.robots
+                     if r.alliance == own and r.climbed > 0)
+        pts[own] += 2 * climbs
     return pts['R'], pts['B'], pts['R'] - pts['B'] + sim.auton_margin
 
 

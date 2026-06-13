@@ -144,9 +144,11 @@ def apply_completion(sim, comp):
                 sim.stakes[name].append(rid)
                 return True
     elif kind == 'placec':
+        cx, cy, sign = CORNERS[macro.cidx]
+        if sign == 'pos' and sim.time_left_s() <= PROTECT_S:
+            return False                   # SG11: pos corner locked, last 30s
         if r.goal is not None:
             g = sim.goals[r.goal]
-            cx, cy, sign = CORNERS[macro.cidx]
             g.corner = sign
             g.x = cx + (6.0 if cx < 0 else -6.0)
             g.y = cy + (6.0 if cy < 0 else -6.0)

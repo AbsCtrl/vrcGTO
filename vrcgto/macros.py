@@ -321,11 +321,15 @@ class PlaceInCorner(Macro):
         if r.goal is None:
             self.aborted = True
             return
+        cx, cy, sign = CORNERS[self.cidx]
+        # SG11: positive corners can't be Placed in during the last 30s
+        if sign == 'pos' and sim.time_left_s() <= PROTECT_S:
+            self.aborted = True
+            return
         self.stall += 1
         if self.stall > self.STALL_TICKS:
             self.aborted = True
             return
-        cx, cy, _sign = CORNERS[self.cidx]
         for ring in sim.rings:
             if ring.loose and hyp(ring.x, ring.y, cx, cy) <= CORNER_ZONE_R:
                 self.aborted = True

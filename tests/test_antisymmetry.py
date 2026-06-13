@@ -17,7 +17,11 @@ PAIRS = [('greedy-rings', 'goal-hoarder'),
          ('balanced', 'corner-camper'),
          ('greedy-rings', 'balanced'),
          ('corner-camper', 'goal-hoarder'),
-         ('balanced', 'balanced')]
+         ('balanced', 'balanced'),
+         ('gto', 'gto'),
+         ('gto', 'balanced'),
+         ('gto', 'greedy-rings'),
+         ('goal-hoarder', 'gto')]
 
 
 def check(cfg_name, a, b, seed):

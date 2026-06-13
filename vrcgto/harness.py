@@ -1,10 +1,14 @@
-"""Non-triviality harness (the Phase-1 deliverable).
+"""Non-triviality harness + holistic-agent report.
 
 Runs every strategy matchup across all configs and reports:
   - margin matrix per config (rows = red strategy, cols = blue strategy),
   - head-to-head results aggregated over both color assignments,
-  - SUCCESS criteria: (1) non-dominance: no strategy beats all others;
-    (2) margins vary with position; (3) the symmetric start is antisymmetric.
+  - SUCCESS criteria, evaluated over the ARCHETYPE baselines only (so the
+    environment is shown non-trivial independent of the solution agent):
+    (1) non-dominance: no archetype beats all others everywhere;
+    (2) margins vary with position; (3) margin(C) == -margin(mirror C) exact.
+  - a separate report for `gto`, the holistic value-driven agent, whose job
+    IS to beat the archetypes -- it is excluded from the dominance check.
 
 Run:  python -m vrcgto.harness
 """
@@ -13,6 +17,8 @@ import time
 from .configs import CONFIGS
 from .strategies import STRATEGIES
 from .engine import run_match
+
+SOLVER = 'gto'                    # the holistic agent, reported separately
 
 
 def run(cfg_name, red_name, blue_name, seed=0, check=False):
@@ -63,17 +69,20 @@ def main(seed=0):
                     else f'{h[(a, b)]:>{w + 2}.1f}')
         print(f'{a:>{w + 2}}' + row)
 
-    # uniform dominance: best against every opponent in EVERY position.
-    # (Best-on-average is fine -- the GTO premise needs the optimal line
-    # to depend on position, i.e. no strategy wins everywhere.)
-    dominant = [a for a in snames
-                if all(hc[(c, a, b)] > 0
-                       for b in snames if b != a for c in CONFIGS)]
+    archs = [s for s in snames if s != SOLVER]
 
-    # margin variation with position (same matchup, different configs)
+    # uniform dominance among the ARCHETYPES: best against every other
+    # archetype in EVERY position. (Best-on-average is fine -- the GTO
+    # premise needs the optimal line to depend on position; the solver is
+    # excluded since beating the baselines is precisely its job.)
+    dominant = [a for a in archs
+                if all(hc[(c, a, b)] > 0
+                       for b in archs if b != a for c in CONFIGS)]
+
+    # margin variation with position (same archetype matchup, diff configs)
     spreads = []
-    for a in snames:
-        for b in snames:
+    for a in archs:
+        for b in archs:
             if a == b:
                 continue
             vals = [margins[(c, a, b)] for c in CONFIGS]
@@ -101,9 +110,24 @@ def main(seed=0):
                       + margins[('sym_default', b, a)])
                   for a in snames for b in snames if a != b)
 
+    # holistic-agent report: gto vs each archetype (head-to-head, averaged
+    # over both colors and all configs) + its per-config record.
+    if SOLVER in snames:
+        print(f'\n=== {SOLVER} (holistic agent) vs archetypes ===')
+        print('  head-to-head (avg over colors & configs, + = gto ahead):')
+        for b in archs:
+            print(f'    vs {b:>13}: {h[(SOLVER, b)]:+6.1f}')
+        wins = sum(1 for b in archs for c in CONFIGS if hc[(c, SOLVER, b)] > 0)
+        losses = sum(1 for b in archs for c in CONFIGS
+                     if hc[(c, SOLVER, b)] < 0)
+        total = len(archs) * len(CONFIGS)
+        print(f'  per-(archetype,config) record: {wins}W-{losses}L-'
+              f'{total - wins - losses}T of {total} '
+              f'(loss = a position where an archetype out-plays gto)')
+
     print(f'\n[timing] {len(margins)} matches in {dt:.1f}s')
-    print(f'[check] uniformly dominant strategies: {dominant or "none"}')
-    print(f'[check] matchups with margin spread >= 4 pts across configs: '
+    print(f'[check] uniformly dominant ARCHETYPE: {dominant or "none"}')
+    print(f'[check] archetype matchups with margin spread >= 4 pts: '
           f'{varied}/{len(spreads)}')
     print(f'[check] mirror invariant max |m(C)+m(mirror C)| (exact): '
           f'{mirror_dev}')
@@ -111,7 +135,8 @@ def main(seed=0):
           f'territory conventions): {sym_dev}')
 
     ok = (not dominant) and varied >= len(spreads) // 2 and mirror_dev == 0.0
-    verdict = ('SUCCESS - strategy moves the margin, no dominator' if ok
+    verdict = ('SUCCESS - archetypes non-trivial (no dominator), engine '
+               'mirror-exact; gto agent reported above' if ok
                else 'FAILURE - revisit contention')
     print(f'\nRESULT: {verdict}')
     return ok

@@ -36,9 +36,54 @@ def test_goal_and_corner_multipliers():
     r, b, m = score(sim)
     assert (r, b, m) == (2, 3, -1)       # R: 1+1, B: top 3
     g.corner = 'pos'
-    assert score(sim) == (4, 6, -2)      # doubled
+    assert score(sim) == (4, 6, -2)      # doubled (SC6a)
     g.corner = 'neg'
-    assert score(sim) == (0, 0, 0)       # zeroed
+    # negator: R rings remove 1+1, B top removes 3; both floor at 0 (SC6b)
+    assert score(sim) == (0, 0, 0)
+
+
+def _neutral_stack(sim, colors):
+    for c in colors:
+        sim.stakes['n_bottom'].append(_ring(sim, c))
+
+
+def test_negative_corner_negator():
+    # Manual SC6 example 1: an alliance with +6 on a stake and a +5 goal,
+    # the goal moved to a Negative Corner -> 6 - 5 = +1.
+    sim = _base()
+    _neutral_stack(sim, 'BBBB')          # 1+1+1+3 = 6 for blue
+    g = Goal(0, 0.0, 0.0)
+    sim.goals.append(g)
+    for c in 'BBB':                      # 1+1+3 = 5 for blue
+        g.rings.append(_ring(sim, c))
+    assert score(sim) == (0, 11, -11)    # before placing in a corner
+    g.corner = 'neg'
+    assert score(sim) == (0, 1, -1)      # blue 6 - 5 = 1
+
+    # Manual SC6 example 2: +4 stake and a -5 goal -> 4 - 5 = -1, floored 0.
+    sim2 = _base()
+    _neutral_stack(sim2, 'BB')           # 1+3 = 4 for blue
+    g2 = Goal(0, 0.0, 0.0)
+    sim2.goals.append(g2)
+    for c in 'BBB':
+        g2.rings.append(_ring(sim2, c))
+    g2.corner = 'neg'
+    assert score(sim2) == (0, 0, 0)      # max(0, 4 - 5)
+
+    # negator only hits the ring's OWN alliance (example 3): red unaffected
+    sim3 = _base()
+    sim3.stakes['red'].append(_ring(sim3, 'R'))   # red +3
+    _neutral_stack(sim3, 'BBBB')                  # blue +6
+    g3 = Goal(0, 0.0, 0.0)
+    sim3.goals.append(g3)
+    for c in 'BBB':
+        g3.rings.append(_ring(sim3, c))
+    g3.corner = 'neg'
+    assert score(sim3) == (3, 1, 2)      # red 3, blue 6-5=1
+
+    # climb points are protected from the negator (SC6biii)
+    sim3.robots[2].climbed = 3           # a blue robot climbs L3 (+12)
+    assert score(sim3) == (3, 13, -10)   # blue 1 (ring) + 12 (climb)
 
 
 def test_stakes_climb_high():
@@ -76,6 +121,7 @@ def test_invariants_full_run():
 
 def main():
     test_goal_and_corner_multipliers()
+    test_negative_corner_negator()
     test_stakes_climb_high()
     test_auton_seed()
     test_invariants_full_run()
