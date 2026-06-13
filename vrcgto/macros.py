@@ -225,6 +225,21 @@ class EjectRings(Macro):
             sim.completions.append(('eject', r.idx, r.idx, 0.0, self))
 
 
+class ReleaseGoal(Macro):
+    """Un-clamp the held goal in place, freeing possession -- used to drop a
+    goal and go contest a corner (e.g. clear an opponent's corner goal so a
+    teammate can bank theirs). Completes in one tick."""
+
+    key = ('release',)
+
+    def plan(self, sim, r):
+        if r.goal is None:
+            self.done = True
+
+    def update(self, sim, r):
+        sim.completions.append(('release', r.idx, r.idx, 0.0, self))
+
+
 class LoadGoal(Macro):
     """Move held own-color rings onto the held goal, 1 tick per ring."""
 

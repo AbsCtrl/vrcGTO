@@ -59,6 +59,18 @@ available macro by marginal points × scarcity ÷ travel and takes the best
 V(s). It beats all four archetypes on average (+3 to +7) while still losing
 specific positions (17W-2L-1T), and stays mirror-exact.
 
+**Phase 2.1 (more rings + corners-first GTO):** (1) `video_start` now has the
+full **48 rings (24 of each color)** like the real field. (2) Corners are the
+scarcest, highest-leverage real estate, so gto now treats banking a loaded
+goal in a + corner as the dominant play (scarcity-weighted over the two open
+corners; teammates split across them) and will **drop a goal to take a
+corner**: a new `ReleaseGoal` macro lets a robot un-clamp in place, and gto
+runs the coordinated **drop → clear the opponent's corner goal → teammate
+banks** play. A per-robot cooldown stops a robot from re-chasing a goal it
+just let go, which kills the otherwise-endless bank↔steal↔rescue tug-of-war
+two equal agents wage over one contested goal (worst-case macro churn across
+all 125 matchups dropped from 350+ to ~70). Mirror invariant still exact.
+
 ## Run
 
 ```
@@ -67,8 +79,41 @@ python tests\test_antisymmetry.py # exact mirror invariant, incl. gto
 python tests\test_scoring.py      # SC1 scoring incl. negative-corner negator
 python tests\test_behavior.py     # corners, stakes, climbs, steal+descore
 python tests\debug_mirror.py      # lockstep mirror diff (debug tool)
+python tests\test_rlenv.py        # RL wrapper faithfulness + action mask
+python -m vrcgto.rlenv            # RL env self-check + the scaling roadmap
 python -m vrcgto.visualize        # match explorer app -> viz/app.html
 ```
+
+**Phase 2.3 (GTO value-model corrections):** three play bugs fixed in the
+value model. (1) **Top ring** — scoring/loading value now uses the Top-Ring
+rule (`fill_value`): the first ring on an *empty* stake/goal is worth 3, later
+rings 1 (doubled in a + corner), so gto starts a fresh stake for +3 instead of
+stacking onto a filled one for +1; `pick_stake` also prefers empty stakes.
+(2) **No own-goals** — *no* strategy will bank a goal carrying opponent rings
+into a + corner (a + corner doubles every ring, so it would double the
+opponent's); enforced by `held_goal_clean`, swept to **0 violations** across
+all 125 matchups. (3) **Drop to take a corner** — gto will release a held
+(lighter) goal to clear/steal an opponent's fat + corner when that swing beats
+banking what it holds. A let-go cooldown keeps the bank↔steal↔rescue
+tug-of-war from thrashing (worst macro churn across 125 matchups: 41).
+
+## Scaling to a trained GTO policy (`vrcgto/rlenv.py`)
+
+The scripted `gto` is a hand-built stand-in for a policy that self-play should
+learn. `rlenv.py` is the first rung: it exposes the frozen engine as a 2-team
+**zero-sum Markov Game** at macro-action granularity — `encode_obs` (71-dim,
+alliance-relative so one shared policy plays both colors and inherits the
+antisymmetry), `legal_actions` (the action mask), and `rollout` (full-episode
+trajectories; red/blue may each be a scripted Strategy *or* a callable
+`policy(obs, legal_keys) -> idx`). Driving it with the scripted gto reproduces
+`run_match` exactly — the env *is* the game, not a re-implementation.
+
+Roadmap (run `python -m vrcgto.rlenv` for the full notes): **M2** self-play
+PPO with a centralized critic `V(s)` (= the margin bar), bootstrapped by
+behavior-cloning gto; **M3** AlphaStar-style league / PFSP to approach an
+unexploitable policy; **M4** capability-conditioned policy + video sysID.
+"True GTO" is measured, not proven: train a best-response *exploiter* and
+drive its win margin (approximate exploitability) toward zero.
 
 ## Visualizer (match explorer)
 
@@ -100,7 +145,7 @@ One standalone page instead: `python -m vrcgto.visualize CONFIG RED BLUE
 | file | contents |
 |---|---|
 | `vrcgto/core.py` | constants, state schema (Ring/Goal/Robot/Sim), scoring (SC1), exact mirror transform |
-| `vrcgto/macros.py` | macro-action set: GrabGoal, CollectRings, EjectRings, LoadGoal, ScoreOnStake, PlaceInCorner, Climb, ScoreHigh, Block/Guard/Hold (deny/tempo placeholders) |
+| `vrcgto/macros.py` | macro-action set: GrabGoal, CollectRings, EjectRings, LoadGoal, ReleaseGoal, ScoreOnStake, PlaceInCorner, Climb, ScoreHigh, Block/Guard/Hold (deny/tempo placeholders) |
 | `vrcgto/engine.py` | 100 ms tick loop: decide → plan → integrate (momentum unicycle) → push contention (SAT MTV, center-line) → contact-gated timers → completion resolution (closer wins, exact tie = seeded draw) → SG11 gating |
 | `vrcgto/strategies.py` | 4 archetypes (greedy-rings, goal-hoarder, corner-camper, balanced) + **gto** holistic value-driven agent |
 | `vrcgto/configs.py` | video_start + symmetric + 2 asymmetric + the spec test position |

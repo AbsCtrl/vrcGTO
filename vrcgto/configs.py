@@ -198,6 +198,12 @@ def video_start():
     b.ring(78, 60, 'R')
     b.ring(24, 48, 'R')
     b.ring(120, 48, 'B')
+    # two more mirror pairs -> 48 Rings total (24 of each color), as on the
+    # real field. (x,y,c) is mirrored to (144-x, y, swapped color).
+    b.ring(54, 72, 'R')
+    b.ring(90, 72, 'B')
+    b.ring(48, 36, 'B')
+    b.ring(96, 36, 'R')
     b.corner_blockers()
     return b.done()
 

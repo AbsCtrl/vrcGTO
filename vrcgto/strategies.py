@@ -13,8 +13,8 @@ import math
 
 from .core import STAKE_POS, STAKE_CAP, CORNERS, PROTECT_S, V_MAX
 from .macros import (Hold, Guard, Block, GrabGoal, CollectRings, EjectRings,
-                     LoadGoal, ScoreOnStake, PlaceInCorner, Climb, ScoreHigh,
-                     ZONE_ALL, corner_zone, hyp)
+                     LoadGoal, ReleaseGoal, ScoreOnStake, PlaceInCorner,
+                     Climb, ScoreHigh, ZONE_ALL, corner_zone, hyp)
 
 
 def role_of(sim, r):
@@ -26,11 +26,13 @@ def own_side_sign(r):
     return -1.0 if r.alliance == 'R' else 1.0
 
 
-def nearest_free_goal(sim, r):
+def nearest_free_goal(sim, r, exclude=None):
     best = None
     bd = 1e18
     for g in sim.goals:
         if g.possessed_by is not None or g.corner is not None:
+            continue
+        if g.id == exclude:
             continue
         d = hyp(r.x, r.y, g.x, g.y)
         if d < bd:
@@ -81,6 +83,9 @@ def pick_stake(sim, r):
             d += 30.0
         elif name != my_neutral:
             d += 100.0              # decisive: territory split must route
+        if len(sim.stakes[name]) == 0:
+            d -= 24.0               # prefer an EMPTY stake: its first ring is
+            #                         the Top Ring (+3) (mirror-invariant)
         if d < bd:
             bd = d
             best = name
@@ -119,6 +124,17 @@ def corner_blocked(sim, ci):
         if ring.loose and hyp(ring.x, ring.y, cx, cy) <= 15.0:
             return True
     return False
+
+
+def held_goal_clean(sim, r):
+    """True if the robot holds a goal carrying NO opponent rings -- i.e. it
+    is safe to bank in a + corner. A positive corner doubles EVERY ring on
+    the goal, so cornering opponent rings would double the opponent's points;
+    no strategy here ever wants that (they all score their own color)."""
+    if r.goal is None:
+        return False
+    opp = 'B' if r.alliance == 'R' else 'R'
+    return goal_ring_value(sim, sim.goals[r.goal], opp) == 0
 
 
 def corner_flow(sim, r, ci):
@@ -188,9 +204,61 @@ def goal_ring_value(sim, g, color):
                if sim.rings[rid].color == color)
 
 
+def fill_value(n_existing, n_add, mult=1.0):
+    """Marginal points of adding n_add rings to a stake/goal that already
+    holds n_existing rings. The FIRST ring on an EMPTY container is the Top
+    Ring, worth 3; every later ring is worth 1 (it becomes the new top,
+    demoting the previous one, for a net +1). Doubled (mult=2) for rings
+    bound for a positive corner. This is why a fresh stake (+3) beats adding
+    to an already-filled one (+1)."""
+    v = 0.0
+    for i in range(int(n_add)):
+        v += 3.0 if (n_existing + i) == 0 else 1.0
+    return v * mult
+
+
 def free_goal_count(sim):
     return sum(1 for g in sim.goals
                if g.possessed_by is None and g.corner is None)
+
+
+def teammate(sim, r):
+    for o in sim.robots:
+        if o.alliance == r.alliance and o.idx != r.idx:
+            return o
+    return None
+
+
+def open_pos_corners(sim):
+    n = 0
+    for ci, (cx, cy, sign) in enumerate(CORNERS):
+        if sign != 'pos':
+            continue
+        if not any(g.corner == 'pos' and hyp(g.x, g.y, cx, cy) < 20.0
+                   for g in sim.goals):
+            n += 1
+    return n
+
+
+def stealable_pos_corner_goal(sim, r):
+    """Best opponent-dominated goal sitting in a positive corner (the fat
+    target to clear/steal), or None. Mirror-safe: ranked by ring value then
+    goal id."""
+    opp = 'B' if r.alliance == 'R' else 'R'
+    best = None
+    bk = None
+    for g in sim.goals:
+        if g.possessed_by is not None or g.corner != 'pos':
+            continue
+        ov = goal_ring_value(sim, g, opp)
+        mv = goal_ring_value(sim, g, r.alliance)
+        if ov <= mv:
+            continue
+        k = (-ov, g.id)
+        if bk is None or k < bk:
+            bk = k
+            best = g
+    return best
 
 
 def nearest_loose_ring(sim, r, color):
@@ -212,7 +280,9 @@ def nearest_loose_ring(sim, r, color):
 #     by travel. This is the hand-built seed of the eventual trained critic
 #     V(s); every term is a mirror-invariant scalar so antisymmetry is exact.
 GOAL_BASE = 3.0          # value of securing one of only five Mobile Goals
-GOAL_SECURE = 2.0        # bonus for locking a goal's rings into a + corner
+GOAL_SECURE = 4.0        # locking a goal's rings into a + corner (corners
+                         # are the scarcest, highest-leverage real estate)
+CORNER_SCARCITY = 5.0    # split over the open + corners -> grab them early
 SCARCITY = 6.0           # goal value rises as free goals run out
 DIST_SCALE = 48.0        # one tile: value is halved ~every 48"
 
@@ -253,7 +323,7 @@ class GreedyRings(Strategy):
             g = nearest_free_goal(sim, r)
             if g is not None:
                 return GrabGoal(g.id)
-        if r.goal is not None:
+        if r.goal is not None and held_goal_clean(sim, r):
             n = len(sim.goals[r.goal].rings)
             if n >= 4 or (n >= 2 and not any_loose_ring(sim, r.alliance)):
                 ci = pos_corner_for(sim, r, unoccupied=True)
@@ -290,7 +360,7 @@ class GoalHoarder(Strategy):
         if r.goal is not None:
             ci = pos_corner_for(sim, r, unoccupied=True,
                                 role_split=role_of(sim, r))
-            if ci is None:
+            if ci is None or not held_goal_clean(sim, r):
                 s = own_side_sign(r)
                 return Guard(s * 45.0, 0.0, 'park')
             return corner_flow(sim, r, ci)
@@ -353,7 +423,7 @@ class CornerCamper(Strategy):
             if r.ring_count() < 2 and any_loose_ring(sim, r.alliance):
                 return CollectRings(ZONE_ALL, r.alliance)
         ci = pos_corner_for(sim, r, unoccupied=True)
-        if ci is None:
+        if ci is None or not held_goal_clean(sim, r):
             return Guard(own_side_sign(r) * 45.0, 0.0, 'park')
         return corner_flow(sim, r, ci)
 
@@ -381,7 +451,7 @@ class Balanced(Strategy):
                                or (not any_loose_ring(sim, r.alliance)
                                    and len(g.rings) >= 1
                                    and not held_own(sim, r)))
-                if full_enough:
+                if full_enough and held_goal_clean(sim, r):
                     ci = pos_corner_for(sim, r, unoccupied=True)
                     if ci is not None:
                         return corner_flow(sim, r, ci)
@@ -443,6 +513,18 @@ class GTO(Strategy):
     travel, and takes the best. No fixed task ordering -- the choice follows
     the position, which is the whole point of a GTO engine."""
     name = 'gto'
+    RELEASE_COOLDOWN = 25            # ticks to avoid re-grabbing a drop
+
+    def __init__(self):
+        # per-robot-index memory (one GTO instance drives both teammates),
+        # keyed by mirror-invariant robot index + goal id:
+        #   _last_goal: the goal the robot held last tick (to detect letting
+        #               go of one), and _released: (goal, tick) it let go of,
+        #   so a robot won't immediately re-chase a goal it just placed or
+        #   dropped. This breaks the bank<->steal<->rescue tug-of-war two
+        #   equal agents would otherwise wage over a single contested goal.
+        self._last_goal = {}
+        self._released = {}
 
     def _climb_deadline(self, sim, r):
         # leave time for a Level-3 climb (8s) + travel to the ladder + slack
@@ -451,6 +533,17 @@ class GTO(Strategy):
     def decide(self, sim, r):
         tl = sim.time_left_s()
         opp = 'B' if r.alliance == 'R' else 'R'
+
+        # cooldown bookkeeping: note when this robot just let go of a goal
+        # (placed or released it -> r.goal went to None), and compute the
+        # goal id it should not re-chase yet.
+        prev = self._last_goal.get(r.idx)
+        if prev is not None and r.goal is None:
+            self._released[r.idx] = (prev, sim.t)
+        self._last_goal[r.idx] = r.goal
+        rel = self._released.get(r.idx)
+        cooldown_gid = (rel[0] if rel is not None
+                        and sim.t - rel[1] < self.RELEASE_COOLDOWN else None)
 
         # --- endgame: max climb, then the high stake if reachable ---
         if r.climbed == 3:
@@ -480,28 +573,53 @@ class GTO(Strategy):
                     cx, cy, _ = CORNERS[nc]
                     add(_disc(2.0 * oppv + 1.0, hyp(r.x, r.y, cx, cy)),
                         ('a_descore',), PlaceInCorner(nc))
-            # bank my-loaded goal in a positive corner (doubling gain = myv)
-            pc = pos_corner_for(sim, r, unoccupied=True)
-            if pc is not None and myv > 0 and tl > PROTECT_S:
+            # bank in a positive corner -- the dominant play. ONLY bank a
+            # goal that carries NO opponent rings: a + corner doubles every
+            # ring on the goal, so cornering opponent rings would hand them
+            # double points. Value = doubling gain (= myv) + securing bonus +
+            # a scarcity term; teammates split the two corners (role_split).
+            pc = pos_corner_for(sim, r, unoccupied=True,
+                                role_split=role_of(sim, r))
+            corner_bound = (pc is not None and oppv == 0 and tl > PROTECT_S)
+            if corner_bound and myv > 0:
                 cx, cy, _ = CORNERS[pc]
-                add(_disc(myv + GOAL_SECURE, hyp(r.x, r.y, cx, cy)),
+                scarce = CORNER_SCARCITY / max(1, open_pos_corners(sim))
+                add(_disc(myv + GOAL_SECURE + scarce, hyp(r.x, r.y, cx, cy)),
                     ('b_bank',), corner_flow(sim, r, pc))
-            # load rings already in hand onto the goal (cheap, ~0 travel)
+            # willing to DROP this goal to take/clear an opponent's fat +
+            # corner when that swing (~2x their ring value) beats banking
+            # what we hold. The lighter-goal teammate is the one for whom
+            # this wins, so the two naturally split clear-vs-bank; the
+            # let-go cooldown stops us re-grabbing the goal we just dropped.
+            if tl > PROTECT_S:
+                tgt = stealable_pos_corner_goal(sim, r)
+                if tgt is not None:
+                    ov = goal_ring_value(sim, tgt, opp)
+                    if 2.0 * ov > myv + GOAL_SECURE:
+                        add(_disc(2.0 * ov, hyp(r.x, r.y, tgt.x, tgt.y)),
+                            ('A_clearcorner',), ReleaseGoal())
+            # load rings already in hand onto the goal. Marginal value uses
+            # the Top-Ring rule (first ring on an empty goal = 3), doubled if
+            # the goal is bound for a + corner.
             ho = held_own(sim, r)
             if ho and len(g.rings) < 6:
-                add(2.0 * ho, ('c_load',), LoadGoal())
+                mult = 2.0 if corner_bound else 1.0
+                add(fill_value(len(g.rings), min(ho, 6 - len(g.rings)), mult),
+                    ('c_load',), LoadGoal())
             # collect another own ring to load (respect 2-ring possession)
             if r.ring_count() < 2 and len(g.rings) < 6:
                 ring = nearest_loose_ring(sim, r, r.alliance)
                 if ring is not None:
-                    add(_disc(2.0, hyp(r.x, r.y, ring.x, ring.y)),
+                    nxt = fill_value(len(g.rings), 1,
+                                     2.0 if corner_bound else 1.0)
+                    add(_disc(nxt, hyp(r.x, r.y, ring.x, ring.y)),
                         ('d_collect',), CollectRings(ZONE_ALL, r.alliance))
             # carrying foreign rings with no use: drop them
             if r.ring_count() and not ho and myv == 0 and oppv == 0:
                 add(0.4, ('e_eject',), EjectRings(r.ring_count()))
         else:
             # grab a free goal -- scarcer goals are worth more
-            fg = nearest_free_goal(sim, r)
+            fg = nearest_free_goal(sim, r, exclude=cooldown_gid)
             if fg is not None:
                 val = GOAL_BASE + SCARCITY / max(1, free_goal_count(sim))
                 add(_disc(val, hyp(r.x, r.y, fg.x, fg.y)),
@@ -513,6 +631,8 @@ class GTO(Strategy):
             # negative corner is already hurting them, so leave it.
             for g in sim.goals:
                 if g.possessed_by is not None or g.corner is None:
+                    continue
+                if g.id == cooldown_gid:
                     continue
                 oppv = goal_ring_value(sim, g, opp)
                 myv = goal_ring_value(sim, g, r.alliance)
@@ -526,13 +646,16 @@ class GTO(Strategy):
                     val = GOAL_BASE + 2.0 * myv
                 add(_disc(val, hyp(r.x, r.y, g.x, g.y)),
                     ('g_steal', g.id), GrabGoal(g.id))
-            # score held own-color rings on a wall stake
+            # score held own-color rings on a wall stake. Marginal value uses
+            # the Top-Ring rule: the first ring on an EMPTY stake is worth 3,
+            # so starting a fresh stake beats stacking onto a filled one.
             ho = held_own(sim, r)
             if ho:
                 st = pick_stake(sim, r)
                 if st is not None:
                     sx, sy = STAKE_POS[st]
-                    add(_disc(ho + 1.0, hyp(r.x, r.y, sx, sy)),
+                    add(_disc(fill_value(len(sim.stakes[st]), ho),
+                              hyp(r.x, r.y, sx, sy)),
                         ('h_stake', st), ScoreOnStake(st))
             # collect own rings to feed the next goal / stake
             if r.ring_count() < 2:

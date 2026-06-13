@@ -101,6 +101,92 @@ def test_gto_steal_and_descore():
     assert score(sim)[1] <= 0, 'blue points should be erased by the descore'
 
 
+def test_gto_coordinated_corner_takeover():
+    """Both + corners occupied (one by an opponent's fat goal). A gto robot
+    holding a LIGHT goal drops it, clears the opponent's goal out of the +
+    corner, and its teammate (holding a HEAVY goal) banks that corner -- the
+    drop-a-goal / clear-the-corner / teammate-banks play."""
+    b = Build()
+    gf = b.goal(18, 126)                 # blue fat goal -> red-side + corner
+    go = b.goal(126, 126)                # occupies the blue-side + corner
+    g0 = b.goal(30, 120)                 # R0's light goal
+    g1 = b.goal(40, 84)                  # R1's heavy goal
+    b.robot('R', 42, 120, 90, goal=g0)
+    b.robot('R', 52, 84, 90, goal=g1)
+    b.robot('B', 120, 60, 180)
+    b.robot('B', 120, 100, 180)
+    b.goal_rings(gf, 'BBBB')
+    b.goal_rings(go, 'BB')
+    b.goal_rings(g0, 'R')
+    b.goal_rings(g1, 'RRRR')
+    sim = b.done()
+    sim.goals[gf].corner = 'pos'
+    sim.goals[gf].x, sim.goals[gf].y = -66.0, 66.0
+    sim.goals[go].corner = 'pos'
+    sim.goals[go].x, sim.goals[go].y = 66.0, 66.0
+    sim.seed(0)
+    strats = {'R': STRATEGIES['gto'](), 'B': Strategy()}
+    saw_release = saw_cleared = False
+    for _ in range(400):
+        step(sim, strats)
+        for r in sim.robots[:2]:
+            if r.macro and r.macro.key == ('release',):
+                saw_release = True
+        if sim.goals[gf].corner != 'pos':
+            saw_cleared = True
+    assert saw_release, 'no gto robot dropped its goal to contest a corner'
+    assert saw_cleared, 'the opponent fat goal was never cleared from + corner'
+    assert score(sim)[0] - score(sim)[1] >= 10, 'takeover should swing red up'
+
+
+def test_top_ring_value_semantics():
+    """The Top-Ring rule: the first ring on an empty container is worth 3,
+    later rings 1; doubled for a + corner."""
+    from vrcgto.strategies import fill_value
+    assert fill_value(0, 1) == 3.0          # fresh stake/goal -> Top Ring
+    assert fill_value(3, 1) == 1.0          # stacking onto a filled one
+    assert fill_value(0, 2) == 4.0          # 3 (top) + 1
+    assert fill_value(0, 1, mult=2.0) == 6.0  # empty + corner goal
+
+
+def test_gto_claims_empty_stake_top_ring():
+    """Holding rings with an empty wall stake at hand, gto starts the fresh
+    stake to claim the +3 Top Ring rather than ignoring it."""
+    b = Build()
+    b.robot('R', 72, 12, 270, rings='RR')   # sitting at the n_bottom stake
+    b.robot('R', 12, 72, 0)
+    b.robot('B', 132, 72, 180)
+    b.robot('B', 120, 96, 180)
+    b.goal(120, 120)                         # the only goal, far away
+    sim = b.done()
+    sim.seed(0)
+    strats = {'R': STRATEGIES['gto'](), 'B': Strategy()}
+    for _ in range(120):
+        step(sim, strats)
+    assert len(sim.stakes['n_bottom']) >= 1, \
+        'gto ignored the +3 Top Ring on the empty stake'
+
+
+def test_no_opponent_rings_banked():
+    """No strategy ever banks a goal carrying opponent rings into a + corner
+    (that would double the opponent's points). Swept across all matchups."""
+    from vrcgto.strategies import goal_ring_value
+    bad = 0
+    for cfg in ('video_start', 'sym_default'):
+        for a in STRATEGIES:
+            for b in STRATEGIES:
+                sim = CONFIGS[cfg]().seed(0)
+                strats = {'R': STRATEGIES[a](), 'B': STRATEGIES[b]()}
+                while sim.t < T_TICKS:
+                    step(sim, strats)
+                    for g in sim.goals:
+                        if (g.corner == 'pos'
+                                and goal_ring_value(sim, g, 'R') > 0
+                                and goal_ring_value(sim, g, 'B') > 0):
+                            bad += 1
+    assert bad == 0, f'{bad} frames with both-color rings in a + corner'
+
+
 def main():
     test_corner_dropoff()
     print('  ok corner drop-off (hoarder)')
@@ -116,6 +202,14 @@ def main():
     print('  ok mid-game occupancy')
     test_gto_steal_and_descore()
     print('  ok gto steal + descore (negative corner weapon)')
+    test_gto_coordinated_corner_takeover()
+    print('  ok gto coordinated corner takeover (drop / clear / teammate banks)')
+    test_top_ring_value_semantics()
+    print('  ok top-ring value semantics (fresh stake +3 > stacking +1)')
+    test_gto_claims_empty_stake_top_ring()
+    print('  ok gto claims the +3 top ring on a fresh stake')
+    test_no_opponent_rings_banked()
+    print('  ok no opponent rings ever banked in a + corner')
     print('behavior: PASS')
 
 

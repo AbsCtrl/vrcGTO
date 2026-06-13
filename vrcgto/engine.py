@@ -156,6 +156,12 @@ def apply_completion(sim, comp):
             r.goal = None
             macro.done = True
             return True
+    elif kind == 'release':
+        if r.goal is not None:
+            sim.goals[r.goal].possessed_by = None
+            r.goal = None              # goal stays where it is, now free
+        macro.done = True
+        return True
     elif kind == 'eject':
         k = min(macro.k, r.ring_count())
         for i in range(k):
