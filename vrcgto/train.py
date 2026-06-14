@@ -80,11 +80,14 @@ def _archetype_pool():
     return [(n, (lambda n=n: STRATEGIES[n]())) for n in ARCHETYPES]
 
 
-# the training pool ALSO includes the reactive exploiter `copycat`: without
-# an opponent that takes free corners and steals banked ones, self-play has
-# no reason to value steal / corner_scarcity and tunes them down. With the
-# exploiter present, defending and contesting corners is rewarded.
-TRAIN_OPPONENTS = ARCHETYPES + ('copycat',)
+# the training pool ALSO includes two exploiters: the reactive `copycat`
+# (steals banked corners / tops stakes) and the `double-corner-camp` siege
+# bot (fills two goals and CAMPS both + corners through the SG11 lock).
+# Without opponents that punish corner neglect, self-play has no reason to
+# value steal / corner_scarcity / defense and tunes them down; with these two
+# present, contesting AND defending corners is rewarded -- camp pressure from
+# one side, steal pressure from the other.
+TRAIN_OPPONENTS = ARCHETYPES + ('copycat', 'double-corner-camp', 'hybrid')
 
 
 def _train_pool():
@@ -101,6 +104,10 @@ def self_play_train(gens=6, pop=12, elite=4, configs=('video_start',),
     sigma = [max(1.0, abs(x) * 0.6) for x in mu]
     incumbent = dict(GTO_DEFAULT_W)
     history = []
+    # keep the BEST generation's mean (by elite-mean fitness), not just the
+    # final one -- the CEM distribution can drift/over-explore late, so the
+    # last incumbent is not necessarily the strongest.
+    best_inc, best_score = dict(incumbent), -1e30
     for gen in range(gens):
         pool = _train_pool()
         pool.append(('gto*', (lambda iw=dict(incumbent): GTO(iw))))
@@ -116,12 +123,14 @@ def self_play_train(gens=6, pop=12, elite=4, configs=('video_start',),
         sigma = [max(0.3, statistics.pstdev([e[i] for e in elites]))
                  for i in range(len(mu))]
         incumbent = vec_to_weights(_clamp(mu))
+        elite_mean = statistics.fmean(s for s, _ in scored[:elite])
+        if elite_mean > best_score:
+            best_score, best_inc = elite_mean, dict(incumbent)
         history.append(scored[0][0])
         if verbose:
             print(f'  gen {gen:2d}: best vs pool {scored[0][0]:+5.2f}   '
-                  f'elite mean '
-                  f'{statistics.fmean(s for s, _ in scored[:elite]):+5.2f}')
-    return incumbent, history
+                  f'elite mean {elite_mean:+5.2f}')
+    return best_inc, history
 
 
 def exploit(target_weights, gens=5, pop=12, elite=4, configs=('video_start',),

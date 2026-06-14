@@ -101,6 +101,14 @@ def separate_objects(sim):
     pushes are along the center line, the concentric default is the mirror-
     even y axis, and pairs are visited in id order (preserved under mirror)."""
     held = set(r.goal for r in sim.robots if r.goal is not None)
+    # SG11: a goal banked in a POSITIVE corner is protected in the last 30s --
+    # it cannot be touched or moved, so it is immovable here too (treated like
+    # a held goal: it shoves free goals out but is never itself displaced).
+    # Negative corners are NOT protected.
+    if sim.time_left_s() <= PROTECT_S:
+        for g in sim.goals:
+            if g.corner == 'pos':
+                held.add(g.id)
     gs = sim.goals
     for _ in range(2):
         moved = False

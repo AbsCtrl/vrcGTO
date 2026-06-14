@@ -80,7 +80,14 @@ class Hold(Macro):
 
 
 class Guard(Macro):
-    """Tempo/deny placeholder: sit on a point (lane denial via Tier A)."""
+    """Tempo/deny placeholder: sit on a point (lane denial via Tier A).
+
+    Once within SETTLE_R of the point it stops dead (v=w=0) instead of
+    re-pursuing: driving the last fraction of an inch toward a near-zero
+    offset made the heading target flip every tick, so the robot span in
+    place. Settling is a pure distance test, so it stays mirror-exact."""
+
+    SETTLE_R = 4.0
 
     def __init__(self, x, y, tag='g'):
         self.key = ('guard', tag)
@@ -88,6 +95,10 @@ class Guard(Macro):
         self.ty = y
 
     def plan(self, sim, r):
+        if math.hypot(self.tx - r.x, self.ty - r.y) <= self.SETTLE_R:
+            r.v_des = 0.0
+            r.w_des = 0.0
+            return
         drive_to(r, self.tx, self.ty)
 
 

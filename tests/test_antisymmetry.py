@@ -25,7 +25,17 @@ PAIRS = [('greedy-rings', 'goal-hoarder'),
          ('copycat', 'copycat'),
          ('copycat', 'gto'),
          ('gto', 'copycat'),
-         ('copycat', 'balanced')]
+         ('copycat', 'balanced'),
+         ('double-corner-camp', 'double-corner-camp'),
+         ('double-corner-camp', 'gto'),
+         ('gto', 'double-corner-camp'),
+         ('double-corner-camp', 'balanced'),
+         ('double-corner-camp', 'copycat'),
+         ('hybrid', 'hybrid'),
+         ('hybrid', 'gto'),
+         ('gto', 'hybrid'),
+         ('hybrid', 'double-corner-camp'),
+         ('hybrid', 'balanced')]
 
 
 def check(cfg_name, a, b, seed):

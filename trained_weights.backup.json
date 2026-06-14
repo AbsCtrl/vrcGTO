@@ -1,0 +1,21 @@
+{
+  "commit": 1,
+  "corner_scarcity": 10,
+  "descore": 0,
+  "dist_scale": 54,
+  "goal_base": 3,
+  "goal_secure": 10,
+  "scarcity": 10,
+  "steal": 20
+}
+
+// {
+//   "commit": 1.0365842145923367,
+//   "corner_scarcity": 4.96186404788487,
+//   "descore": 0.3190035278462211,
+//   "dist_scale": 54.020502116133315,
+//   "goal_base": 2.0442898611430413,
+//   "goal_secure": 4.953909942068097,
+//   "scarcity": 2.010292098942813,
+//   "steal": 3.2357946859946543
+// }

@@ -90,7 +90,11 @@ def sym_default():
     for x, y in ((48, 48), (48, 96), (96, 48), (96, 96), (72, 120)):
         b.goal(x, y)
     for x, y in ((24, 72), (48, 60), (48, 84), (66, 24),
-                 (66, 120), (36, 24), (36, 120), (60, 48)):
+                 (66, 120), (36, 24), (36, 120), (60, 48),
+                 # full 24-per-color complement (20 loose pairs + 4 corner
+                 # blocker pairs = 48 rings, 24 of each):
+                 (12, 24), (60, 24), (12, 60), (36, 72), (60, 60), (12, 108),
+                 (60, 108), (12, 90), (60, 72), (36, 36), (36, 108), (24, 120)):
         b.ring(x, y, 'R')
         b.ring(144 - x, y, 'B')
     b.corner_blockers()
@@ -107,11 +111,19 @@ def asym_rings():
     b.robot('B', 120, 96, 180)
     for x, y in ((48, 48), (48, 96), (96, 48), (96, 96), (72, 120)):
         b.goal(x, y)
+    # red's 20 loose rings are CLUSTERED and close (easy to cycle); blue's 20
+    # are spread thin across the far side (hard) -- the wealth skew is in
+    # ACCESS, not count (both alliances field 24 rings).
     for x, y in ((42, 102), (54, 102), (42, 114), (54, 114),
-                 (48, 120), (48, 96), (36, 84), (60, 84)):
+                 (48, 120), (48, 96), (36, 84), (60, 84),
+                 (30, 84), (36, 72), (42, 84), (54, 90), (30, 108), (42, 72),
+                 (54, 72), (60, 90), (36, 60), (48, 72), (60, 60), (30, 72)):
         b.ring(x, y, 'R')
     for x, y in ((120, 24), (132, 48), (108, 12), (96, 24),
-                 (120, 120), (132, 96), (84, 12), (132, 132)):
+                 (120, 120), (132, 96), (84, 12), (132, 132),
+                 (132, 12), (120, 36), (108, 60), (132, 72), (120, 108),
+                 (108, 132), (132, 120), (96, 12), (120, 60), (108, 36),
+                 (132, 24), (96, 108)):
         b.ring(x, y, 'B')
     b.corner_blockers()
     return b.done()
@@ -127,7 +139,10 @@ def asym_goals():
     for x, y in ((36, 48), (36, 96), (60, 72), (96, 72), (108, 72)):
         b.goal(x, y)
     for x, y in ((24, 72), (48, 60), (48, 84), (66, 24),
-                 (66, 120), (36, 24), (36, 120), (60, 48)):
+                 (66, 120), (36, 24), (36, 120), (60, 48),
+                 # full 24-per-color complement (mirror pairs keep it closed):
+                 (12, 24), (60, 24), (12, 60), (48, 36), (24, 72), (12, 108),
+                 (48, 108), (60, 108), (24, 120), (48, 60), (60, 36), (12, 84)):
         b.ring(x, y, 'R')
         b.ring(144 - x, y, 'B')
     b.corner_blockers()
@@ -159,6 +174,12 @@ def test_position():
         b.ring(x, y, c)
     for x, y, c in ((66, 66, 'R'), (78, 66, 'B'),
                     (66, 78, 'B'), (78, 78, 'R')):
+        b.ring(x, y, c)
+    # round the field out to the full 24-per-color complement (the rest sit on
+    # goals / stakes / preloads above); scattered low where ring mass is sparse
+    for x, y, c in ((36, 90, 'R'), (108, 90, 'R'), (48, 36, 'R'),
+                    (96, 36, 'R'), (60, 42, 'R'), (84, 42, 'R'),
+                    (30, 54, 'B'), (114, 54, 'B'), (72, 42, 'B')):
         b.ring(x, y, c)
     b.corner_blockers()
     return b.done()

@@ -37,7 +37,8 @@ from .configs import CONFIGS
 from .macros import (Hold, GrabGoal, CollectRings, EjectRings, LoadGoal,
                      ReleaseGoal, ScoreOnStake, PlaceInCorner, Climb,
                      ScoreHigh, Block, Guard, ZONE_ALL)
-from .strategies import STRATEGIES, goal_ring_value, corner_to_defend
+from .strategies import (STRATEGIES, goal_ring_value, corner_to_defend,
+                         pos_corner_for, role_of)
 
 
 # --------------------------------------------------------------- observation
@@ -106,6 +107,15 @@ def legal_actions(sim, r):
         if (any(sim.rings[t].color == A for t in r.rings)
                 and len(sim.goals[r.goal].rings) < 6):
             acts.append((('load',), LoadGoal()))
+        # camp the + corner we want with a held goal (poised to bank when it
+        # frees / pressuring a squatter) -- a positioning primitive the policy
+        # uses when both corners are taken.
+        pcs = pos_corner_for(sim, r, role_split=role_of(sim, r))
+        if pcs is not None:
+            ccx, ccy, _ = CORNERS[pcs]
+            gx = ccx - (13.0 if ccx > 0 else -13.0)
+            gy = ccy - (13.0 if ccy > 0 else -13.0)
+            acts.append((('guard', 'camp'), Guard(gx, gy, 'camp')))
     if r.ring_count() < 2 and any(rr.loose and rr.color == A
                                   for rr in sim.rings):
         acts.append((('collect', 'all', A), CollectRings(ZONE_ALL, A)))

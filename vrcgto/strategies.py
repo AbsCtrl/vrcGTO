@@ -329,6 +329,32 @@ def assigned_goal(sim, r):
     return mine
 
 
+def threat_to_deny(sim, r):
+    """Nearest opponent worth DENYING with a body-block: one carrying a goal,
+    or closing on a positive corner (about to bank/steal there). A parked,
+    empty-handed opponent is NOT a threat -- ramming it just locks both robots
+    in a static heap (a visual jam) for no gain. Mirror-safe: carriers-first,
+    then distance, then robot index (all mirror-invariant)."""
+    best = None
+    bk = None
+    for o in sim.robots:
+        if o.alliance == r.alliance or o.climbing or o.climbed:
+            continue
+        threat = o.goal is not None
+        if not threat:
+            for cx, cy, sign in CORNERS:
+                if sign == 'pos' and hyp(o.x, o.y, cx, cy) < 24.0:
+                    threat = True
+                    break
+        if not threat:
+            continue
+        k = (0 if o.goal is not None else 1, hyp(r.x, r.y, o.x, o.y), o.idx)
+        if bk is None or k < bk:
+            bk = k
+            best = o
+    return best
+
+
 def nearest_loose_ring(sim, r, color):
     best = None
     bk = None
@@ -344,18 +370,21 @@ def nearest_loose_ring(sim, r, color):
     return best
 
 
-def best_stake(sim, r):
+def best_stake(sim, r, exclude=None):
     """A stake worth scoring on, opportunistically: prefer an EMPTY stake
     (its first ring is the +3 Top Ring), then one the OPPONENT just topped
     (score over them), then any with room. Skips a stake an opponent is
-    clearly closer to (avoids a standoff). Mirror-safe: priority + distance +
-    an alliance-relative order code (never the raw stake name, which swaps)."""
+    clearly closer to (avoids a standoff), and one named in `exclude` (a stake
+    we just failed to reach). Mirror-safe: priority + distance + an alliance-
+    relative order code (never the raw stake name, which swaps)."""
     opp = 'B' if r.alliance == 'R' else 'R'
     own = 'red' if r.alliance == 'R' else 'blue'
     order = {'n_bottom': 0, 'n_top': 1, own: 2}
     best = None
     bk = None
     for name in ('n_bottom', 'n_top', own):
+        if name == exclude:
+            continue
         rids = sim.stakes[name]
         if len(rids) >= STAKE_CAP[name]:
             continue
@@ -396,6 +425,9 @@ GTO_DEFAULT_W = {
     'descore': 2.0,          # swing multiplier on opponent rings (negate)
     'steal': 2.0,            # multiplier for pulling a goal from a + corner
     'commit': 1.15,          # small tie-break for continuing the current macro
+    'stake_value': 1.5,      # weight on harvesting WALL STAKES (the balanced
+    #                          lesson: neutral stakes are ~8 pts each, the high
+    #                          stake ~10 -- a pure corner game leaves them)
 }
 GTO_WEIGHT_KEYS = tuple(GTO_DEFAULT_W)   # stable order for vector <-> dict
 
@@ -413,13 +445,46 @@ class Strategy:
         return Hold(5)
 
 
-class GreedyRings(Strategy):
+class ArchetypeBase(Strategy):
+    """Base for the rigid scripted archetypes. They compute their plan in
+    `_plan`; this wrapper adds a MINIMAL shared anti-stall so a baseline never
+    freezes on a body-blocked move-action (which otherwise wrestles forever):
+    if the chosen grab/place/collect/eject has made no headway for >12 ticks,
+    peel to open space for a beat, then retry. Block/guard/hold are stationary
+    by design and pass through untouched. Mirror-exact: distance/tick gates and
+    own-coord reposition only."""
+
+    def __init__(self):
+        self._jam = {}
+        self._wait = {}
+
+    def _plan(self, sim, r):
+        return Hold(5)
+
+    def decide(self, sim, r):
+        macro = self._plan(sim, r)
+        if r.climbing or r.climbed:
+            return macro
+        anc = self._jam.get(r.idx)
+        if anc is None or hyp(r.x, r.y, anc[0], anc[1]) > 3.0:
+            self._jam[r.idx] = (r.x, r.y, sim.t)
+            anc = self._jam[r.idx]
+        jammed = sim.t - anc[2] >= 12
+        if sim.t < self._wait.get(r.idx, -1):
+            return Guard(r.x * 0.4, r.y * 0.4, 'open')
+        if jammed and macro.key[0] in ('grab', 'place', 'collect', 'eject'):
+            self._wait[r.idx] = sim.t + 12
+            return Guard(r.x * 0.4, r.y * 0.4, 'open')
+        return macro
+
+
+class GreedyRings(ArchetypeBase):
     """Grab a goal, vacuum own-color rings, load; bank a filled goal in a
     positive corner and cycle to the next; wall stakes as overflow; max
     climbs (robot 0 races tier-3 + the high stake, robot 1 tier-2)."""
     name = 'greedy-rings'
 
-    def decide(self, sim, r):
+    def _plan(self, sim, r):
         role = role_of(sim, r)
         if r.climbed == 3:
             if not sim.stakes['high'] and r.ring_count():
@@ -436,7 +501,8 @@ class GreedyRings(Strategy):
             g = nearest_free_goal(sim, r)
             if g is not None:
                 return GrabGoal(g.id)
-        if r.goal is not None and held_goal_clean(sim, r):
+        if (r.goal is not None and held_goal_clean(sim, r)
+                and sim.time_left_s() > PROTECT_S):     # SG11: no + corner <30s
             n = len(sim.goals[r.goal].rings)
             if n >= 4 or (n >= 2 and not any_loose_ring(sim, r.alliance)):
                 ci = pos_corner_for(sim, r, unoccupied=True)
@@ -458,12 +524,12 @@ class GreedyRings(Strategy):
         return Hold(5)
 
 
-class GoalHoarder(Strategy):
+class GoalHoarder(ArchetypeBase):
     """Maximize goal control: grab goals, bank them in positive corners
     (clearing blocker rings first), deny leftovers; cheap tier-1 climb."""
     name = 'goal-hoarder'
 
-    def decide(self, sim, r):
+    def _plan(self, sim, r):
         if r.climbed == 3 and not sim.stakes['high'] and r.ring_count():
             return ScoreHigh()
         if r.climbed:
@@ -473,7 +539,8 @@ class GoalHoarder(Strategy):
         if r.goal is not None:
             ci = pos_corner_for(sim, r, unoccupied=True,
                                 role_split=role_of(sim, r))
-            if ci is None or not held_goal_clean(sim, r):
+            if (ci is None or not held_goal_clean(sim, r)
+                    or sim.time_left_s() <= PROTECT_S):   # SG11: locked <30s
                 s = own_side_sign(r)
                 return Guard(s * 45.0, 0.0, 'park')
             return corner_flow(sim, r, ci)
@@ -486,12 +553,12 @@ class GoalHoarder(Strategy):
         return Hold(5)
 
 
-class CornerCamper(Strategy):
+class CornerCamper(ArchetypeBase):
     """Robot 0 banks one lightly-loaded goal in a positive corner and camps
     it; robot 1 plays pure lane-denial (Tier-A blocking)."""
     name = 'corner-camper'
 
-    def decide(self, sim, r):
+    def _plan(self, sim, r):
         if r.climbed == 3 and not sim.stakes['high'] and r.ring_count():
             return ScoreHigh()
         if r.climbed:
@@ -536,18 +603,19 @@ class CornerCamper(Strategy):
             if r.ring_count() < 2 and any_loose_ring(sim, r.alliance):
                 return CollectRings(ZONE_ALL, r.alliance)
         ci = pos_corner_for(sim, r, unoccupied=True)
-        if ci is None or not held_goal_clean(sim, r):
+        if (ci is None or not held_goal_clean(sim, r)
+                or sim.time_left_s() <= PROTECT_S):       # SG11: locked <30s
             return Guard(own_side_sign(r) * 45.0, 0.0, 'park')
         return corner_flow(sim, r, ci)
 
 
-class Balanced(Strategy):
+class Balanced(ArchetypeBase):
     """Robot 0: goal -> 4+ rings -> positive corner, then stake scoring,
     tier-3 climb + high stake (reserving one ring). Robot 1: wall-stake
     scorer, tier-2 climb."""
     name = 'balanced'
 
-    def decide(self, sim, r):
+    def _plan(self, sim, r):
         tl = sim.time_left_s()
         if role_of(sim, r) == 0:
             if r.climbed == 3:
@@ -564,7 +632,8 @@ class Balanced(Strategy):
                                or (not any_loose_ring(sim, r.alliance)
                                    and len(g.rings) >= 1
                                    and not held_own(sim, r)))
-                if full_enough and held_goal_clean(sim, r):
+                if full_enough and held_goal_clean(sim, r) \
+                        and tl > PROTECT_S:               # SG11: locked <30s
                     ci = pos_corner_for(sim, r, unoccupied=True)
                     if ci is not None:
                         return corner_flow(sim, r, ci)
@@ -632,6 +701,9 @@ class GTO(Strategy):
     are the next layer.)"""
     name = 'gto'
     RELEASE_COOLDOWN = 25            # ticks to avoid re-grabbing a drop
+    BANK_FILL = 4                    # don't bank a + corner goal under this many
+    #                                 rings while more are still available -- a
+    #                                 doubled FULL goal (16) beats a thin one (6)
 
     def __init__(self, weights=None):
         # tunable policy parameters (see GTO_DEFAULT_W); a trained vector
@@ -652,6 +724,7 @@ class GTO(Strategy):
         self._released = {}
         self._jam = {}              # idx -> (anchor_x, anchor_y, anchor_tick)
         self._repos = {}            # idx -> tick until which to keep clearing
+        self._avoid = {}            # idx -> {macro_key: [until_tick, strikes]}
 
     # CONTINUOUS-REEVALUATION model. Every tick the value of each action is
     # points / effort, where effort is the travel distance INFLATED by how
@@ -666,12 +739,25 @@ class GTO(Strategy):
     # 'block' is intentional engagement (pinning an opponent), not a robot
     # trying-and-failing to reach a spot, so it is NOT a stall.
     STALL_KINDS = frozenset({'grab', 'place', 'collect', 'eject'})
-    STALL_TICKS = 10           # ~1s of a move-action with no headway = stalled
+    STALL_TICKS = 8            # <1s of a move-action with no headway = stalled
     STALL_DIST = 3.0
-    STALL_PENALTY = 0.02       # a stalled action makes no headway -> its
-    #                            value-rate collapses toward zero, so any real
-    #                            alternative (release / reposition) wins
+    # A stalled move-action is not merely devalued (scaling can't beat a huge
+    # value like a 120-pt corner steal -- the robot would wrestle a body-
+    # blocked corner forever); the SPECIFIC target is SKIPPED for a cooldown,
+    # so the robot commits to its next-best action instead of re-charging the
+    # impossible one. The cooldown grows on repeat failures (escalating
+    # backoff) so a chronically blocked target is probed less and less.
+    AVOID_BASE = 22            # first skip window for a freshly stalled target
+    AVOID_STEP = 18            # added per repeat stall on the same target
+    AVOID_MAX = 120            # cap on the skip window
+    AVOID_FORGET = 130         # drop the record after this long untouched
     TIE = 1.05                 # min tie-break for continuing the current action
+    # deny (Block) is an always-available, LOW-value fallback so an idle/pinned
+    # robot DOES something purposeful (shadow the nearest opponent carrier)
+    # instead of parking -- "scoring > blocking", so it stays below every real
+    # scoring action and only wins when none is affordable.
+    BLOCK_BASE = 0.9
+    BLOCK_PER_RING = 0.15      # a heavier opponent carrier is worth denying more
 
     def _climb_deadline(self, sim, r):
         # leave time for a Level-3 climb (8s) + travel to the ladder + slack
@@ -687,6 +773,32 @@ class GTO(Strategy):
                   if o.alliance != r.alliance and not (o.climbing or o.climbed)),
                  default=1e9)
         return d + max(0.0, self.CONTEST_R - od) * self.CONTEST_K
+
+    def _open_target(self, sim, r):
+        """Disengage point: pulled toward the open middle to clear a wall/
+        corner pin, split vertically by role so the two teammates peel off to
+        DIFFERENT space rather than clumping. Mirror-exact: own coords scaled
+        + a role-indexed y offset (role index is mirror-invariant)."""
+        oy = 12.0 if role_of(sim, r) == 0 else -12.0
+        return (r.x * 0.4, r.y * 0.4 + oy)
+
+    def _avoided(self, sim, r):
+        """Set of macro keys this robot is currently skipping (stalled-on
+        targets in their cooldown window), pruning stale records."""
+        av = self._avoid.setdefault(r.idx, {})
+        for k in list(av):
+            if sim.t >= av[k][0] + self.AVOID_FORGET:
+                del av[k]
+        return {k for k, rec in av.items() if sim.t < rec[0]}
+
+    def _mark_avoid(self, sim, r, key):
+        """Register a stalled target for an escalating skip window."""
+        av = self._avoid.setdefault(r.idx, {})
+        rec = av.get(key)
+        strikes = rec[1] + 1 if rec else 1
+        window = min(self.AVOID_BASE + self.AVOID_STEP * (strikes - 1),
+                     self.AVOID_MAX)
+        av[key] = [sim.t + window, strikes]
 
     def decide(self, sim, r):
         tl = sim.time_left_s()
@@ -717,6 +829,18 @@ class GTO(Strategy):
             anc = self._jam[r.idx]
         stalled = sim.t - anc[2] >= self.STALL_TICKS
 
+        # avoid bookkeeping: a target we are STALLED on (a move-action making
+        # no headway -- blocked) is SKIPPED for an escalating cooldown, so the
+        # robot drops the impossible action and commits to its next-best one.
+        # Scaling alone can't do this: a 120-pt corner steal, even devalued,
+        # still dominates, so the robot would wrestle a body-blocked corner
+        # forever -- the exact residual jam. (Mirror-exact: keyed by robot
+        # index + macro key, both mirror-invariant.)
+        if (stalled and r.macro is not None
+                and r.macro.key[0] in self.STALL_KINDS):
+            self._mark_avoid(sim, r, r.macro.key)
+        avoided = self._avoided(sim, r)
+
         # --- endgame: max climb, then the high stake if reachable ---
         if r.climbed == 3:
             if not sim.stakes['high'] and r.ring_count():
@@ -724,17 +848,30 @@ class GTO(Strategy):
             return Hold(10)
         if r.climbed:
             return Hold(10)
+        # high-stake prep (worth ~10): just before the climb window, the role-0
+        # robot grabs a nearby ring if empty-handed so it can score the high
+        # stake AFTER a tier-3 climb (climbing keeps held rings). Only one robot
+        # needs to; if no ring is close, climb on time rather than miss it.
+        if (role_of(sim, r) == 0 and not sim.stakes['high'] and r.climbed == 0
+                and r.ring_count() == 0
+                and tl <= self._climb_deadline(sim, r) + 5.0):
+            ring = nearest_loose_ring(sim, r, r.alliance)
+            if ring is not None and hyp(r.x, r.y, ring.x, ring.y) < 22.0:
+                return CollectRings(ZONE_ALL, r.alliance)
         if tl <= self._climb_deadline(sim, r):
             return Climb(3)
         # follow through a disengage: once we start repositioning, keep
         # heading to open space for a moment rather than instantly re-charging
         # the contested target (which would oscillate).
         if sim.t < self._repos.get(r.idx, -1):
-            return Guard(r.x * 0.4, r.y * 0.4, 'open')
+            ox, oy = self._open_target(sim, r)
+            return Guard(ox, oy, 'open')
 
         cands = []                       # (value, tiebreak_key, macro)
 
         def add(value, key, macro):
+            if macro.key in avoided:     # stalled-on target in its cooldown
+                return
             cands.append((value, key, macro))
 
         if r.goal is not None:
@@ -759,7 +896,15 @@ class GTO(Strategy):
             pc = pos_corner_for(sim, r, unoccupied=True,
                                 role_split=role_of(sim, r))
             corner_bound = (pc is not None and oppv == 0 and tl > PROTECT_S)
-            if corner_bound and myv > 0:
+            ho = held_own(sim, r)
+            # bank only a FULL-ENOUGH goal: a doubled FULL goal (16) is worth
+            # far more than a thin one (6), so keep loading to BANK_FILL while
+            # rings are still available -- UNLESS the 30s lock is closing in
+            # (then bank what we have before the corner locks).
+            bank_ready = (len(g.rings) >= self.BANK_FILL
+                          or (ho == 0 and not any_loose_ring(sim, r.alliance))
+                          or tl < PROTECT_S + 12.0)
+            if corner_bound and myv > 0 and bank_ready:
                 cx, cy, _ = CORNERS[pc]
                 scarce = w['corner_scarcity'] / max(1, open_pos_corners(sim))
                 add(disc(myv + w['goal_secure'] + scarce,
@@ -781,7 +926,6 @@ class GTO(Strategy):
             # load rings already in hand onto the goal. Marginal value uses
             # the Top-Ring rule (first ring on an empty goal = 3), doubled if
             # the goal is bound for a + corner.
-            ho = held_own(sim, r)
             if ho and len(g.rings) < 6:
                 mult = 2.0 if corner_bound else 1.0
                 add(fill_value(len(g.rings), min(ho, 6 - len(g.rings)), mult),
@@ -794,7 +938,8 @@ class GTO(Strategy):
                 st = pick_stake(sim, r)
                 if st is not None:
                     sx, sy = STAKE_POS[st]
-                    add(disc(fill_value(len(sim.stakes[st]), ho),
+                    add(disc(w['stake_value'] * fill_value(len(sim.stakes[st]),
+                                                            ho),
                              self._eff(sim, r, sx, sy), ds),
                         ('h_stake', st), ScoreOnStake(st))
             # collect another own ring -- to load (if the goal has room) or to
@@ -817,6 +962,19 @@ class GTO(Strategy):
             # drop above is the one exception.
             if oppv > myv:
                 add(0.5, ('Z_release',), ReleaseGoal())
+            # holding a loaded clean goal we cannot bank right now (both +
+            # corners are taken): don't idle at center -- CAMP the role-
+            # assigned + corner mouth, poised to bank the instant it frees and
+            # pressuring whatever squats it. A low value, just above the open-
+            # space park, so any real action still wins. Mirror-safe (corner
+            # via role-split + sign-relative mouth offset).
+            if myv > 0 and oppv == 0 and not corner_bound and tl > PROTECT_S:
+                pcs = pos_corner_for(sim, r, role_split=role_of(sim, r))
+                if pcs is not None:
+                    cx, cy, _ = CORNERS[pcs]
+                    gx = cx - (13.0 if cx > 0 else -13.0)
+                    gy = cy - (13.0 if cy > 0 else -13.0)
+                    add(0.5, ('Y_camp',), Guard(gx, gy, 'camp'))
         else:
             # DEFEND a banked + corner of ours that a thief is closing on --
             # body-block the mouth (push contention makes this real) until
@@ -874,7 +1032,8 @@ class GTO(Strategy):
                 st = pick_stake(sim, r)
                 if st is not None:
                     sx, sy = STAKE_POS[st]
-                    add(disc(fill_value(len(sim.stakes[st]), ho),
+                    add(disc(w['stake_value'] * fill_value(len(sim.stakes[st]),
+                                                            ho),
                              self._eff(sim, r, sx, sy), ds),
                         ('h_stake', st), ScoreOnStake(st))
             # collect own rings to feed the next goal / stake
@@ -886,42 +1045,40 @@ class GTO(Strategy):
             if r.ring_count() and not ho:
                 add(0.4, ('j_eject',), EjectRings(r.ring_count()))
 
-        # reposition toward open space -- a low, always-available option that
-        # wins ONLY when every real action is contested/stalled (we are pinned
-        # and need to regain options). Heading for the open middle separates
-        # from a wall/corner pin. It is a normal valued candidate, not an
-        # escape hatch: as soon as a real action beats it, the robot resumes.
-        add(0.4, ('Y_open',), Guard(r.x * 0.4, r.y * 0.4, 'open'))
+        # deny (Block) -- a purposeful, LOW-value fallback against a real
+        # THREAT only (a carrier or an opponent closing on a + corner).
+        # "Scoring > blocking", so its value sits below every real scoring
+        # action and it only wins when none is affordable; but it beats
+        # parking, so a robot that would otherwise idle goes and denies a
+        # threat (always MOVING) instead of freezing. Gating on threat avoids
+        # ramming an idle opponent into a static heap. Mirror-safe (robot
+        # index + distance + ring counts).
+        od = threat_to_deny(sim, r)
+        if od is not None:
+            carried = (goal_ring_value(sim, sim.goals[od.goal], opp)
+                       if od.goal is not None else 0)
+            bval = self.BLOCK_BASE + self.BLOCK_PER_RING * carried
+            add(disc(bval, hyp(r.x, r.y, od.x, od.y), ds),
+                ('k_block', od.idx), Block(od.idx))
+
+        # reposition toward open space -- the deepest fallback, below even
+        # deny. It wins only when there is no opponent to shadow and nothing
+        # to score (e.g. everyone else is climbing). Settles cleanly (no spin).
+        ox, oy = self._open_target(sim, r)
+        add(0.4, ('Y_open',), Guard(ox, oy, 'open'))
 
         if not cands:
-            # deny fallback: keep shadowing the current target if it is still
-            # a valid opponent, otherwise pick the nearest carrier. Sticking
-            # avoids flip-flopping between two equidistant opponents tick to
-            # tick (mirror-safe: the target is a robot index).
-            cur = r.macro
-            if cur is not None and cur.key[0] == 'block':
-                o = sim.robots[cur.key[1]]
-                if o.alliance != r.alliance and not (o.climbing or o.climbed):
-                    return Block(o.idx)
-            o = nearest_opponent(sim, r, carriers_first=True)
-            if o is not None:
-                return Block(o.idx)
             return Hold(5)
         # Continue the current action only on a (near) tie -- a small bonus,
         # not a big commitment -- so the robot switches the instant something
-        # is meaningfully better. But if the current move-action is STALLED
-        # (blocked, making no headway) its value-rate collapses, so it loses
-        # to any real alternative and the robot re-picks. Both factors are
-        # mirror-invariant, so antisymmetry stays exact.
+        # is meaningfully better. The stalled-target SKIP above already pulls
+        # a blocked action out of contention, so the robot re-picks; the tie-
+        # break just damps cosmetic flip-flopping between equal options. Both
+        # factors are mirror-invariant, so antisymmetry stays exact.
         curkey = r.macro.key if r.macro is not None else None
         tie = max(w['commit'], self.TIE)
 
         def score_mult(macro):
-            # When pinned (stalled), EVERY contesting move-action is futile,
-            # not just the current one -- devalue them all so the only real
-            # ways out (drop the goal / reposition to open space) win.
-            if stalled and macro.key[0] in self.STALL_KINDS:
-                return self.STALL_PENALTY
             return tie if macro.key == curkey else 1.0
 
         cands.sort(key=lambda c: (-(c[0] * score_mult(c[2])), c[1]))
@@ -955,10 +1112,17 @@ class Copycat(Strategy):
         self._hold_since = {}
         self._jam = {}
         self._repos = {}
+        self._stake_cd = {}          # idx -> (stake_name, tick) just failed
 
     def _deny(self, sim, r):
-        o = nearest_opponent(sim, r, carriers_first=True)
-        return Block(o.idx) if o is not None else Hold(5)
+        # body-block a real THREAT (carrier / corner-closer); otherwise don't
+        # ram an idle opponent into a static heap -- peel off to open space
+        # (Guard settles there, no spin). Role-split so the two don't clump.
+        o = threat_to_deny(sim, r)
+        if o is not None:
+            return Block(o.idx)
+        oy = 12.0 if role_of(sim, r) == 0 else -12.0
+        return Guard(r.x * 0.4, r.y * 0.4 + oy, 'open')
 
     def decide(self, sim, r):
         opp = 'B' if r.alliance == 'R' else 'R'
@@ -990,10 +1154,14 @@ class Copycat(Strategy):
         if sim.t < self._repos.get(r.idx, -1):           # follow through escape
             return Guard(r.x * 0.4, r.y * 0.4, 'open')
         if (jammed and r.macro is not None and r.macro.key[0] in
-                ('grab', 'place', 'collect', 'eject', 'block')):
+                ('grab', 'place', 'collect', 'eject', 'block', 'stake')):
             if r.macro.key[0] == 'grab':
                 # don't immediately re-charge the thing we just bounced off
                 self._released[r.idx] = (r.macro.key[1], sim.t)
+            elif r.macro.key[0] == 'stake':
+                # a stake we can't reach/seat: skip it for a cooldown so we try
+                # another stake / task instead of retrying the same one forever
+                self._stake_cd[r.idx] = (r.macro.key[1], sim.t)
             self._repos[r.idx] = sim.t + 8
             return Guard(r.x * 0.4, r.y * 0.4, 'open')   # pinned -> open space
 
@@ -1025,6 +1193,12 @@ class Copycat(Strategy):
                 return LoadGoal()
             if r.ring_count() < 2 and any_loose_ring(sim, r.alliance):
                 return CollectRings(ZONE_ALL, r.alliance)
+            # stuck holding a clean loaded goal we can't bank (both + corners
+            # taken): don't ram an opponent forever -- keep the goal (denying
+            # it) and wait in open space, poised, instead of a static heap.
+            if held_goal_clean(sim, r) and len(g.rings) and stuck:
+                oy = 12.0 if role_of(sim, r) == 0 else -12.0
+                return Guard(r.x * 0.4, r.y * 0.4 + oy, 'open')
             return self._deny(sim, r)
 
         # free robot: take the best free thing on offer (prefers the OPEN
@@ -1034,7 +1208,10 @@ class Copycat(Strategy):
             if tgt is not None:
                 return GrabGoal(tgt.id)            # steal a banked corner
         if held_own(sim, r):
-            st = best_stake(sim, r)
+            scd = self._stake_cd.get(r.idx)
+            skip = (scd[0] if scd is not None and sim.t - scd[1] < self.COOLDOWN
+                    else None)
+            st = best_stake(sim, r, exclude=skip)
             if st is not None:
                 return ScoreOnStake(st)            # fresh/topped wall stake
         g = nearest_free_goal(sim, r, exclude=cd)
@@ -1045,5 +1222,316 @@ class Copycat(Strategy):
         return self._deny(sim, r)
 
 
+class DoubleCornerCamp(Strategy):
+    """Purely EXPLOITATIVE sparring bot, built as a hard training target for
+    gto. The plan, per the brief:
+
+      1. Both robots fill a Mobile Goal (one each -> two loaded goals).
+      2. Seize BOTH positive corners. If an opponent goal squats a + corner,
+         a robot DROPS its goal, grabs the squatter and HAULS it out (into a
+         negative corner -- which also descores it if it carries their rings),
+         then banks its own loaded goal in the freed corner.
+      3. CAMP each corner (body-block the mouth) until the SG11 lock at 30s,
+         so the doubled goals can't be stolen back.
+      4. In the last 30s the corners are locked; the only job before climbing
+         is to feed the NEUTRAL wall stakes. Then climb.
+
+    Each robot OWNS one + corner (role-split), so the two camp DIFFERENT
+    corners -- the "double" camp -- and each clears its own. It punishes an
+    agent that neglects corner defense (it will just take the corners), which
+    is exactly the pressure self-play needs. Mirror-exact: role-split corners,
+    alliance-relative negative corners, index-split neutral stakes, and
+    ids/distances for every tie-break."""
+    name = 'double-corner-camp'
+    FILL = 6                 # rings that make a goal "full" enough to bank (a
+    #                          full goal = top ring +3 then +1 each, doubled in
+    #                          the + corner -> fat camped corners)
+    COOLDOWN = 25            # let-go cooldown: don't re-grab a just-dropped goal
+
+    def __init__(self):
+        self._released = {}      # idx -> (goal id, tick) just let go of
+        self._last_goal = {}
+        self._jam = {}           # idx -> (anchor_x, anchor_y, anchor_tick)
+        self._wait = {}          # idx -> tick until which to camp (post-jam)
+        self._mine = {}          # idx -> our goal id set down to free hands
+        self._evict = {}         # idx -> squatter goal id we're hauling out
+        self._solo = {}          # idx -> forced + corner (a single camper uses
+        #                          its NEAREST corner instead of the role split)
+
+    def _climb_deadline(self, sim, r):
+        return 8.0 + math.hypot(r.x, r.y) / V_MAX + 1.5
+
+    def _corner_goal(self, sim, ci):
+        """The free goal banked in + corner ci (within range), or None."""
+        cx, cy, _ = CORNERS[ci]
+        for g in sim.goals:
+            if (g.possessed_by is None and g.corner is not None
+                    and hyp(g.x, g.y, cx, cy) < 20.0):
+                return g
+        return None
+
+    def _squatter(self, sim, r, ci, opp):
+        """A goal sitting in + corner ci that is NOT our own banked goal, so it
+        blocks us from banking ours -- an opponent's goal OR an empty/blocker
+        goal. This is what the camp must EVICT. Returns it (or None)."""
+        occ = self._corner_goal(sim, ci)
+        if occ is None:
+            return None
+        myv = goal_ring_value(sim, occ, r.alliance)
+        oppv = goal_ring_value(sim, occ, opp)
+        if myv > oppv and myv > 0:           # our own banked goal -> keep it
+            return None
+        return occ
+
+    def _ready(self, sim, r):
+        """True when the held goal is full enough to bank: at FILL rings, or
+        at least one ring with no own ring close enough to top it up (better
+        to lock in the doubling than chase a distant ring)."""
+        g = sim.goals[r.goal]
+        if len(g.rings) >= self.FILL:
+            return True
+        if len(g.rings) == 0 or held_own(sim, r):
+            return False
+        ring = nearest_loose_ring(sim, r, r.alliance)
+        return ring is None or hyp(r.x, r.y, ring.x, ring.y) > 45.0
+
+    def _camp(self, sim, r, ci):
+        """Body-block the mouth of + corner ci (defends a banked goal / holds
+        the spot)."""
+        cx, cy, _ = CORNERS[ci]
+        gx = cx - (13.0 if cx > 0 else -13.0)
+        gy = cy - (13.0 if cy > 0 else -13.0)
+        return Guard(gx, gy, 'camp')
+
+    def _escape(self, sim, r, tl, my_corner):
+        """Disengage from a body-blocked move-action: in the main game, camp
+        our corner (stationary pressure); in the endgame, peel to open space
+        (Guard settles there, no spin)."""
+        if tl > PROTECT_S:
+            return self._camp(sim, r, my_corner)
+        return Guard(r.x * 0.4, r.y * 0.4, 'open')
+
+    def _neutral_stake(self, sim, r):
+        """Nearest NEUTRAL wall stake with room, territory-split by robot
+        index (mirror-invariant) and skipped if an opponent is clearly closer
+        -- the endgame focus."""
+        my = 'n_top' if r.idx >= 2 else 'n_bottom'
+        best = None
+        bk = None
+        for name in ('n_bottom', 'n_top'):
+            if len(sim.stakes[name]) >= STAKE_CAP[name]:
+                continue
+            sx, sy = STAKE_POS[name]
+            dr = hyp(r.x, r.y, sx, sy)
+            if any(o.alliance != r.alliance and not (o.climbing or o.climbed)
+                   and hyp(o.x, o.y, sx, sy) < 26.0
+                   and hyp(o.x, o.y, sx, sy) < dr for o in sim.robots):
+                continue
+            k = (0 if name == my else 1, dr)
+            if bk is None or k < bk:
+                bk = k
+                best = name
+        return best
+
+    def _endgame(self, sim, r):
+        """Last 30s (corners locked): score neutral stakes, collecting own
+        rings to feed them; otherwise stage by the ladder, ready to climb."""
+        if held_own(sim, r):
+            st = self._neutral_stake(sim, r)
+            if st is not None:
+                return ScoreOnStake(st)
+        if r.ring_count() < 2 and any_loose_ring(sim, r.alliance):
+            return CollectRings(ZONE_ALL, r.alliance)
+        if r.goal is not None and held_own(sim, r):
+            return LoadGoal()
+        d = math.hypot(r.x, r.y)
+        if d > 30.0:
+            return Guard(r.x * 30.0 / d, r.y * 30.0 / d, 'toladder')
+        return Guard(r.x, r.y, 'wait')
+
+    def decide(self, sim, r):
+        tl = sim.time_left_s()
+        opp = 'B' if r.alliance == 'R' else 'R'
+        role = role_of(sim, r)
+
+        # let-go cooldown (don't re-grab a goal we just placed/dropped) +
+        # clear the eviction memory when its goal leaves our hands.
+        prev = self._last_goal.get(r.idx)
+        if prev is not None and r.goal is None:
+            self._released[r.idx] = (prev, sim.t)
+            if self._evict.get(r.idx) == prev:
+                self._evict.pop(r.idx, None)     # dropped the squatter -> done
+            if (self._mine.get(r.idx) == prev
+                    and sim.goals[prev].corner is not None):
+                self._mine.pop(r.idx, None)      # our goal reached a corner
+        self._last_goal[r.idx] = r.goal
+        rel = self._released.get(r.idx)
+        cd = (rel[0] if rel is not None and sim.t - rel[1] < self.COOLDOWN
+              else None)
+
+        # stuck detector: the anchor moves when the robot travels > 3"; if it
+        # hasn't for 12 ticks the current move-action is being body-blocked.
+        anc = self._jam.get(r.idx)
+        if anc is None or hyp(r.x, r.y, anc[0], anc[1]) > 3.0:
+            self._jam[r.idx] = (r.x, r.y, sim.t)
+            anc = self._jam[r.idx]
+        jammed = sim.t - anc[2] >= 12
+
+        # --- endgame: climb at the very end, neutral stakes before that ---
+        if r.climbed == 3:
+            if not sim.stakes['high'] and r.ring_count():
+                return ScoreHigh()
+            return Hold(10)
+        if r.climbed:
+            return Hold(10)
+        if tl <= self._climb_deadline(sim, r):
+            return Climb(3)
+
+        # a solo camper (set by Hybrid) camps the corner it was assigned (its
+        # NEAREST), so the role index and the corner stay consistent; the two-
+        # robot DCC keeps the role split.
+        my_corner = self._solo.get(r.idx)
+        if my_corner is None:
+            my_corner = pos_corner_for(sim, r, role_split=role)
+        other = next(ci for ci, (cx, cy, s) in enumerate(CORNERS)
+                     if s == 'pos' and ci != my_corner)
+        cgx, cgy, _ = CORNERS[my_corner]
+
+        # body-blocked on a move-action (which just wrestles forever): stop
+        # hammering it. If we're hauling a squatter, drop it here (it's already
+        # off the corner); otherwise disengage for a beat and retry. Applied in
+        # BOTH phases (the endgame ring-collect can get blocked too).
+        if sim.t < self._wait.get(r.idx, -1):
+            return self._escape(sim, r, tl, my_corner)
+        if (jammed and r.macro is not None
+                and r.macro.key[0] in ('place', 'grab', 'collect', 'eject')):
+            self._wait[r.idx] = sim.t + 15
+            if self._evict.get(r.idx) == r.goal and r.goal is not None:
+                return ReleaseGoal()
+            return self._escape(sim, r, tl, my_corner)
+
+        if tl <= PROTECT_S:
+            return self._endgame(sim, r)
+
+        if r.goal is not None:
+            g = sim.goals[r.goal]
+            myv = goal_ring_value(sim, g, r.alliance)
+            oppv = goal_ring_value(sim, g, opp)
+            # PHASE haul-out: we grabbed a squatter to evict -> carry it clear
+            # of the corner and set it down "a bit farther away".
+            if self._evict.get(r.idx) == r.goal:
+                if hyp(r.x, r.y, cgx, cgy) > 28.0:
+                    return ReleaseGoal()
+                return Guard(cgx * 0.4, cgy * 0.4, 'haul')
+            # carrying a loose opponent-loaded goal (not a corner squatter):
+            # descore it in a negative corner.
+            if oppv > myv:
+                nc = neg_corner_for(sim, r)
+                if nc is not None:
+                    return PlaceInCorner(nc)
+                return self._camp(sim, r, my_corner)
+            # our clean loaded goal. If our corner is SQUATTED, set our goal
+            # down to free our hands (next tick, free, we grab + haul the
+            # squatter, then reclaim ours and bank) -- the user's evict dance.
+            if self._squatter(sim, r, my_corner, opp) is not None:
+                self._mine[r.idx] = r.goal
+                return ReleaseGoal()
+            # corner clear (or already holds OUR goal): fill, then bank.
+            if not self._ready(sim, r):
+                if held_own(sim, r) and len(g.rings) < 6:
+                    return LoadGoal()
+                if r.ring_count() < 2 and any_loose_ring(sim, r.alliance):
+                    return CollectRings(ZONE_ALL, r.alliance)
+            if held_goal_clean(sim, r):
+                if self._corner_goal(sim, my_corner) is None:
+                    return corner_flow(sim, r, my_corner)
+                if (self._squatter(sim, r, other, opp) is None
+                        and self._corner_goal(sim, other) is None):
+                    return corner_flow(sim, r, other)
+            return self._camp(sim, r, my_corner)
+
+        # --- free robot ---
+        # PHASE reclaim: we set our goal down to evict -> once the corner is
+        # clear, pick it back up and bank it; while it's still squatted, grab
+        # the squatter to haul it out first.
+        mg = self._mine.get(r.idx)
+        if mg is not None:
+            gg = sim.goals[mg]
+            if gg.possessed_by is None and gg.corner is None:
+                sq = self._squatter(sim, r, my_corner, opp)
+                if sq is not None and sq.id != mg:
+                    self._evict[r.idx] = sq.id
+                    return GrabGoal(sq.id)
+                return GrabGoal(mg)            # reclaim ours (bypasses cooldown)
+            self._mine.pop(r.idx, None)        # ours was taken/banked -> forget
+        # a squatter in OUR corner (opponent or empty): grab it to haul out.
+        sq = self._squatter(sim, r, my_corner, opp)
+        if sq is not None and sq.id != cd:
+            self._evict[r.idx] = sq.id
+            return GrabGoal(sq.id)
+        # our goal already banked in our corner: CAMP it (body-block the mouth)
+        # to the lock so it can't be stolen back -- the "secure" step.
+        if (self._corner_goal(sim, my_corner) is not None
+                and self._squatter(sim, r, my_corner, opp) is None):
+            return self._camp(sim, r, my_corner)
+        # otherwise acquire a goal to fill + bank.
+        fg = nearest_free_goal(sim, r, exclude=cd)
+        if fg is not None:
+            return GrabGoal(fg.id)
+        if r.ring_count() < 2 and any_loose_ring(sim, r.alliance):
+            return CollectRings(ZONE_ALL, r.alliance)
+        return self._camp(sim, r, my_corner)
+
+
+class Hybrid(Strategy):
+    """Corner camp + balanced wall-staking -- the two strong archetypes fused,
+    the lesson set for gto. Robot 0 runs the DoubleCornerCamp routine (secure
+    and CAMP a + corner, evicting squatters, hold it through the SG11 lock);
+    robot 1 runs the Balanced wall-stake game (fill the neutral + alliance
+    stakes -- the high-value scoring DCC ignores -- deny when idle, climb).
+
+    The point: corners give big DOUBLED points but a pure camp leaves the
+    stakes (worth a lot, incl. the +10 high stake) on the table and loses to
+    balanced; a pure staker cedes the corners. Doing BOTH is strictly better,
+    and that is what we want gto to learn.
+
+    Role assignment is by CORNER PROXIMITY (fixed at the start): whichever
+    teammate begins closer to a positive corner becomes the CAMPER (it wins
+    the corner race), and the other plays the balanced board game. Mirror-
+    exact: distances + robot index are mirror-invariant, so the camper choice
+    mirrors, and it delegates to two mirror-exact routines."""
+    name = 'hybrid'
+
+    def __init__(self):
+        self._corner = DoubleCornerCamp()    # the camper: secure + camp a corner
+        self._stake = Balanced()             # the other: wall-stake harvester
+        self._camper = {}                    # alliance -> camper robot idx
+
+    def _camper_idx(self, sim, r):
+        """The teammate assigned to camp -- the one starting closer to a +
+        corner -- decided once and cached (so roles don't flip mid-match). The
+        camper is pinned to THAT nearest corner so it actually races for the
+        one it is close to (not a role-index corner)."""
+        a = r.alliance
+        if a not in self._camper:
+            mates = [o for o in sim.robots if o.alliance == a]
+
+            def nearest_corner(o):
+                cs = [(hyp(o.x, o.y, cx, cy), ci)
+                      for ci, (cx, cy, s) in enumerate(CORNERS) if s == 'pos']
+                return min(cs)            # (distance, corner index)
+
+            best = min(mates, key=lambda o: (nearest_corner(o)[0], o.idx))
+            self._camper[a] = best.idx
+            self._corner._solo[best.idx] = nearest_corner(best)[1]
+        return self._camper[a]
+
+    def decide(self, sim, r):
+        if r.idx == self._camper_idx(sim, r):
+            return self._corner.decide(sim, r)
+        return self._stake.decide(sim, r)
+
+
 STRATEGIES = {s.name: s for s in
-              (GreedyRings, GoalHoarder, CornerCamper, Balanced, GTO, Copycat)}
+              (GreedyRings, GoalHoarder, CornerCamper, Balanced, GTO, Copycat,
+               DoubleCornerCamp, Hybrid)}

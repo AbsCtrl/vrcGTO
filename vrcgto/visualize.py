@@ -647,9 +647,11 @@ def write_replay(outdir, cfg, red, blue, seed=0, mirror=False):
 # The menu is intentionally focused: the agents worth comparing (the holistic
 # gto, the exploiter, and the balanced baseline) on ASYMMETRIC starts only --
 # symmetric starts just end near 0 and aren't interesting to watch.
-VIZ_STRATEGIES = ['gto', 'copycat', 'balanced']
+VIZ_STRATEGIES = ['gto', 'hybrid', 'double-corner-camp', 'balanced', 'copycat']
 VIZ_CONFIGS = ['asym_rings', 'asym_goals', 'test_position']
-MIRROR_EXAMPLES = [('test_position', 'gto', 'copycat')]
+MIRROR_EXAMPLES = [('test_position', 'gto', 'copycat'),
+                   ('asym_goals', 'double-corner-camp', 'balanced'),
+                   ('asym_goals', 'gto', 'hybrid')]
 
 
 def build_app(outdir):

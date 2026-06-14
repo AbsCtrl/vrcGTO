@@ -19,10 +19,11 @@ from .strategies import STRATEGIES
 from .engine import run_match
 
 SOLVER = 'gto'                    # the holistic agent, reported separately
-# excluded from the archetype non-triviality baseline: the holistic agent
-# and the reactive exploiter are not baselines (the exploiter's whole job is
-# to beat neglectful play, so it would skew the dominance check).
-NON_BASELINE = {'gto', 'copycat'}
+# excluded from the archetype non-triviality baseline: the holistic agent and
+# the two exploiters are not baselines (an exploiter's whole job is to beat
+# neglectful play -- the reactive copycat and the double-corner-camp siege bot
+# would both skew the dominance check).
+NON_BASELINE = {'gto', 'copycat', 'double-corner-camp', 'hybrid'}
 
 
 def run(cfg_name, red_name, blue_name, seed=0, check=False):
