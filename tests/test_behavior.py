@@ -167,6 +167,31 @@ def test_gto_claims_empty_stake_top_ring():
         'gto ignored the +3 Top Ring on the empty stake'
 
 
+def test_gto_defends_banked_corner():
+    """With a banked + corner goal of ours and an opponent closing in to
+    steal it (before the 30s lock), a free gto robot guards the corner mouth
+    instead of walking away."""
+    b = Build()
+    gc = b.goal(18, 126)                 # red goal in the red-side + corner
+    b.robot('R', 44, 108, 90)            # free red robot (the defender)
+    b.robot('R', 20, 60, 0)
+    b.robot('B', 40, 132, 90)            # blue thief closing on the corner
+    b.robot('B', 120, 96, 180)
+    b.goal_rings(gc, 'RRR')              # red-dominated -> ours to defend
+    sim = b.done()
+    sim.goals[gc].corner = 'pos'
+    sim.goals[gc].x, sim.goals[gc].y = -66.0, 66.0
+    sim.seed(0)
+    strats = {'R': STRATEGIES['gto'](), 'B': STRATEGIES['copycat']()}
+    saw_defend = False
+    for _ in range(60):
+        step(sim, strats)
+        for r in sim.robots[:2]:
+            if r.macro and r.macro.key == ('guard', 'defend'):
+                saw_defend = True
+    assert saw_defend, 'gto never guarded its threatened + corner'
+
+
 def test_no_opponent_rings_banked():
     """No strategy ever banks a goal carrying opponent rings into a + corner
     (that would double the opponent's points). Swept across all matchups."""
@@ -208,6 +233,8 @@ def main():
     print('  ok top-ring value semantics (fresh stake +3 > stacking +1)')
     test_gto_claims_empty_stake_top_ring()
     print('  ok gto claims the +3 top ring on a fresh stake')
+    test_gto_defends_banked_corner()
+    print('  ok gto defends a threatened banked + corner')
     test_no_opponent_rings_banked()
     print('  ok no opponent rings ever banked in a + corner')
     print('behavior: PASS')

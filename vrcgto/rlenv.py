@@ -36,8 +36,8 @@ from .engine import step
 from .configs import CONFIGS
 from .macros import (Hold, GrabGoal, CollectRings, EjectRings, LoadGoal,
                      ReleaseGoal, ScoreOnStake, PlaceInCorner, Climb,
-                     ScoreHigh, Block, ZONE_ALL)
-from .strategies import STRATEGIES, goal_ring_value
+                     ScoreHigh, Block, Guard, ZONE_ALL)
+from .strategies import STRATEGIES, goal_ring_value, corner_to_defend
 
 
 # --------------------------------------------------------------- observation
@@ -118,6 +118,13 @@ def legal_actions(sim, r):
     for o in sim.robots:
         if o.alliance != A and not (o.climbing or o.climbed):
             acts.append((('block', o.idx), Block(o.idx)))
+    # positioning: reposition to open space, and defend a threatened corner
+    acts.append((('guard', 'open'), Guard(r.x * 0.4, r.y * 0.4, 'open')))
+    gd = corner_to_defend(sim, r)
+    if gd is not None:
+        gx = gd.x - (13.0 if gd.x > 0 else -13.0)
+        gy = gd.y - (13.0 if gd.y > 0 else -13.0)
+        acts.append((('guard', 'defend'), Guard(gx, gy, 'defend')))
     return acts
 
 

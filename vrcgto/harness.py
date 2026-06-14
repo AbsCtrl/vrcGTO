@@ -19,6 +19,10 @@ from .strategies import STRATEGIES
 from .engine import run_match
 
 SOLVER = 'gto'                    # the holistic agent, reported separately
+# excluded from the archetype non-triviality baseline: the holistic agent
+# and the reactive exploiter are not baselines (the exploiter's whole job is
+# to beat neglectful play, so it would skew the dominance check).
+NON_BASELINE = {'gto', 'copycat'}
 
 
 def run(cfg_name, red_name, blue_name, seed=0, check=False):
@@ -69,7 +73,7 @@ def main(seed=0):
                     else f'{h[(a, b)]:>{w + 2}.1f}')
         print(f'{a:>{w + 2}}' + row)
 
-    archs = [s for s in snames if s != SOLVER]
+    archs = [s for s in snames if s not in NON_BASELINE]
 
     # uniform dominance among the ARCHETYPES: best against every other
     # archetype in EVERY position. (Best-on-average is fine -- the GTO

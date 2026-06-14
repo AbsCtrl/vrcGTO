@@ -115,18 +115,75 @@ unexploitable policy; **M4** capability-conditioned policy + video sysID.
 "True GTO" is measured, not proven: train a best-response *exploiter* and
 drive its win margin (approximate exploitability) toward zero.
 
+## Training the agent today (`vrcgto/train.py`, M2, zero-deps)
+
+`gto`'s value model is an 8-weight vector (`GTO_DEFAULT_W`); `GTO(weights=…)`
+drops a trained vector in. `train.py` learns it by **self-play Cross-Entropy
+Method** — derivative-free, so no tensor lib: each generation samples weight
+vectors, scores each by its color-symmetric margin against a pool (the 4
+archetypes + the current incumbent gto = fictitious self-play), keeps the
+elite, and refits. It also estimates **exploitability** (CEM-trains a
+best-response against the frozen gto) and asserts the trained gto stays
+mirror-exact.
+
+```
+python -m vrcgto.train               # ~1 min demo; writes trained_weights.json
+python -m vrcgto.train --gens 12 --configs video_start sym_default --seeds 0 1 2
+```
+
+The weights (defaults, and what self-play moves):
+
+| weight | default | meaning |
+|---|---|---|
+| `goal_base` | 3.0 | value of securing one of the 5 mobile goals |
+| `goal_secure` | 4.0 | bonus for locking a goal's rings into a + corner |
+| `corner_scarcity` | 5.0 | urgency split over the open + corners |
+| `scarcity` | 6.0 | goal value as free goals run out |
+| `dist_scale` | 48.0 | travel discount (value halves ~every 48″) |
+| `descore` | 2.0 | swing multiplier for negating opponent rings |
+| `steal` | 2.0 | multiplier for pulling a goal from a + corner |
+| `commit` | 1.4 | hysteresis bonus for continuing the current macro |
+
+To tune further: raise `--gens/--pop`, add `--configs`/`--seeds` for
+generalization, edit `GTO_DEFAULT_W` to change the search start, or widen the
+action set in `rlenv.legal_actions` to lift the exploitability floor. Scaling
+past CEM ⇒ PPO + a network over the `rlenv` interface and a PFSP league (M3).
+
+**The pool determines what gets valued.** Self-play only rewards what some
+opponent *punishes*. Trained against the archetypes alone, CEM drove `steal`
+and `corner_scarcity` *down* — nothing exploited free or banked corners, so
+contesting them didn't pay. The fix is a reactive **`copycat`** exploiter
+(`strategies.py`) that punishes corner/stake neglect: it steals a goal you
+just banked in a + corner (then descores it), scores on top of a stake you
+just topped, and contests goals you grab. Add it to the training pool
+(`TRAIN_OPPONENTS`) and the weights flip the expected way — e.g. an 8-gen
+run moved `steal` 2.0→3.0 and `goal_secure` 4.0→6.7 (securing a corner now
+pays). Push harder by weighting the exploiter more heavily in the pool. This
+is the in-repo preview of why M3 needs a *league* of exploiters, not just
+self-play, to approach an unexploitable (true-GTO) policy.
+
+`copycat` is a proactive opportunist (not a literal mirror): it pounces on
+free value — steals a goal banked in a + corner (then descores it), tops a
+stake (an empty one for +3), grabs free goals — with a `stuck` timer so a
+body-blocked descore can't loop. Training against it on asymmetric configs
+cut gto's measured **exploitability from +11.25 to +2.75**; the key driver
+was giving gto an explicit **corner defense** (a free robot body-blocks the
+mouth of a threatened banked + corner until the 30 s lock), which alone took
+trained-gto-vs-copycat from −11 to −1 on `asym_rings`.
+
 ## Visualizer (match explorer)
 
 `python -m vrcgto.visualize` builds `viz/app.html` plus `viz/data/*.js`
 (one recording per matchup, lazy-loaded by script tag, so it works straight
 from `file://` — no server, no dependencies). Three panels:
 
-- **Left — examples menu:** all 80 matchups grouped by config (video_start
-  first), each with its final-margin badge (red = red alliance wins, blue =
-  blue). Click to load.
-  Below: the two mirror-pair pages (the antisymmetry unit test live —
-  C and mirror(C) side by side, chart overlaying margin(C) with
-  −margin(mirror C), exact-zero check across every tick).
+- **Left — examples menu:** a focused set — `gto` / `copycat` / `balanced`
+  on the three ASYMMETRIC starts only (symmetric starts end ≈ 0 and aren't
+  worth watching), each with its final-margin badge. `gto` plays the
+  **trained** weights when `trained_weights.json` is present (else defaults).
+  Edit `VIZ_STRATEGIES` / `VIZ_CONFIGS` in `visualize.py` to change the set.
+  Below: a mirror-pair page (the antisymmetry unit test live — C and
+  mirror(C) side by side, exact-zero check across every tick).
 - **Center — field**, drawn to scale: robots as oriented 17×15 rectangles
   (white edge = intake front), mobile goals with ring stacks and ×2/×0
   corner badges, loose rings, wall-stake stacks, climb badges, the ladder
@@ -147,7 +204,7 @@ One standalone page instead: `python -m vrcgto.visualize CONFIG RED BLUE
 | `vrcgto/core.py` | constants, state schema (Ring/Goal/Robot/Sim), scoring (SC1), exact mirror transform |
 | `vrcgto/macros.py` | macro-action set: GrabGoal, CollectRings, EjectRings, LoadGoal, ReleaseGoal, ScoreOnStake, PlaceInCorner, Climb, ScoreHigh, Block/Guard/Hold (deny/tempo placeholders) |
 | `vrcgto/engine.py` | 100 ms tick loop: decide → plan → integrate (momentum unicycle) → push contention (SAT MTV, center-line) → contact-gated timers → completion resolution (closer wins, exact tie = seeded draw) → SG11 gating |
-| `vrcgto/strategies.py` | 4 archetypes (greedy-rings, goal-hoarder, corner-camper, balanced) + **gto** holistic value-driven agent |
+| `vrcgto/strategies.py` | 4 archetypes (greedy-rings, goal-hoarder, corner-camper, balanced) + **gto** (holistic, weight-tunable) + **copycat** (reactive exploiter for the training pool) |
 | `vrcgto/configs.py` | video_start + symmetric + 2 asymmetric + the spec test position |
 | `vrcgto/harness.py` | all matchups × all configs; non-triviality over the archetypes, gto reported separately |
 

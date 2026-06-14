@@ -3,3 +3,4 @@ __pycache__/
 viz/
 frames/
 *.mp4
+trained_weights.json

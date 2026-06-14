@@ -5,12 +5,48 @@ a readable label of the macro action being executed, goal positions/loads/
 corner status, loose rings, stake contents, and the live SC1 score.
 Coordinates stay centered ([-72,72]^2); the JS side converts to pixels.
 """
+import json
+import os
+
 from .core import DT, T_TICKS, score
 from .engine import step
 from .configs import CONFIGS
-from .strategies import STRATEGIES
+from .strategies import STRATEGIES, GTO
 
 _CORNER_CODE = {None: 0, 'pos': 1, 'neg': 2}
+
+# the visualizer plays the CURRENT gto -- i.e. the trained weights when a
+# trained_weights.json exists at the repo root, else the hand-tuned defaults.
+_TRAINED = None
+
+
+def read_weights_file(path):
+    """Load a weights JSON, tolerating whole-line `//` comments so the file
+    can keep notes or alternative vectors commented out (strict JSON can't)."""
+    with open(path, encoding='utf-8') as fh:
+        body = ''.join(ln for ln in fh if not ln.lstrip().startswith('//'))
+    return json.loads(body)
+
+
+def trained_weights():
+    global _TRAINED
+    if _TRAINED is None:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for path in ('trained_weights.json',
+                     os.path.join(root, 'trained_weights.json')):
+            if os.path.exists(path):
+                _TRAINED = read_weights_file(path)
+                break
+        else:
+            _TRAINED = {}
+    return _TRAINED
+
+
+def make_strategy(name):
+    if name == 'gto':
+        w = trained_weights()
+        return GTO(weights=w) if w else GTO()
+    return STRATEGIES[name]()
 CORNER_LABEL = {0: 'red-side -', 1: 'blue-side -',
                 2: 'red-side +', 3: 'blue-side +'}
 
@@ -104,7 +140,7 @@ def record_match(cfg_name, red_name, blue_name, seed=0, mirror=False):
         sim = sim.mirrored()
         rn, bn = blue_name, red_name
     sim.seed(seed)
-    strats = {'R': STRATEGIES[rn](), 'B': STRATEGIES[bn]()}
+    strats = {'R': make_strategy(rn), 'B': make_strategy(bn)}
     frames = [snapshot(sim)]
     while sim.t < T_TICKS:
         step(sim, strats)

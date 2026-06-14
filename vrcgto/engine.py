@@ -9,7 +9,8 @@ by the mirror transform, so a single seed yields exactly mirrored matches.
 import math
 
 from .core import (DT, T_TICKS, V_MAX, A_LIN, W_MAX, A_ANG, WALL_LIM,
-                   GOAL_CARRY, STAKE_POS, STAKE_CAP, CORNERS, PROTECT_S,
+                   GOAL_CARRY, GOAL_R, RING_R, GOAL_CLAMP, RING_CLAMP,
+                   STAKE_POS, STAKE_CAP, CORNERS, PROTECT_S,
                    clamp, obb_push, score, check_invariants)
 
 
@@ -89,6 +90,74 @@ def update_held(sim):
         for rid in g.rings:
             sim.rings[rid].x = g.x
             sim.rings[rid].y = g.y
+
+
+def separate_objects(sim):
+    """Goals don't sit inside goals; loose rings don't sit inside loose rings
+    (the same impenetrability robots have). Treated as solid circles and
+    nudged apart along the center line. A carried goal pushes free goals
+    aside (the carrier is not moved here -- robot collision already handles
+    robots), and two carried goals are left to their robots. Mirror-exact:
+    pushes are along the center line, the concentric default is the mirror-
+    even y axis, and pairs are visited in id order (preserved under mirror)."""
+    held = set(r.goal for r in sim.robots if r.goal is not None)
+    gs = sim.goals
+    for _ in range(2):
+        moved = False
+        for i in range(len(gs)):
+            a = gs[i]
+            for j in range(i + 1, len(gs)):
+                b = gs[j]
+                if a.id in held and b.id in held:
+                    continue
+                dx = b.x - a.x
+                if abs(dx) >= 2 * GOAL_R:
+                    continue
+                dy = b.y - a.y
+                d = math.hypot(dx, dy)
+                ov = 2 * GOAL_R - d
+                if ov <= 0.0:
+                    continue
+                nx, ny = (dx / d, dy / d) if d > 1e-9 else (0.0, 1.0)
+                if a.id in held:                 # only b is free -> move b
+                    b.x = clamp(b.x + nx * (ov + 0.02), -GOAL_CLAMP, GOAL_CLAMP)
+                    b.y = clamp(b.y + ny * (ov + 0.02), -GOAL_CLAMP, GOAL_CLAMP)
+                elif b.id in held:               # only a is free -> move a
+                    a.x = clamp(a.x - nx * (ov + 0.02), -GOAL_CLAMP, GOAL_CLAMP)
+                    a.y = clamp(a.y - ny * (ov + 0.02), -GOAL_CLAMP, GOAL_CLAMP)
+                else:                            # both free -> split
+                    h = ov * 0.5 + 0.01
+                    a.x = clamp(a.x - nx * h, -GOAL_CLAMP, GOAL_CLAMP)
+                    a.y = clamp(a.y - ny * h, -GOAL_CLAMP, GOAL_CLAMP)
+                    b.x = clamp(b.x + nx * h, -GOAL_CLAMP, GOAL_CLAMP)
+                    b.y = clamp(b.y + ny * h, -GOAL_CLAMP, GOAL_CLAMP)
+                moved = True
+        if not moved:
+            break
+    loose = [ring for ring in sim.rings if ring.loose]
+    for _ in range(2):
+        moved = False
+        for i in range(len(loose)):
+            a = loose[i]
+            for j in range(i + 1, len(loose)):
+                b = loose[j]
+                dx = b.x - a.x
+                if abs(dx) >= 2 * RING_R:
+                    continue
+                dy = b.y - a.y
+                d = math.hypot(dx, dy)
+                ov = 2 * RING_R - d
+                if ov <= 0.0:
+                    continue
+                nx, ny = (dx / d, dy / d) if d > 1e-9 else (0.0, 1.0)
+                h = ov * 0.5 + 0.01
+                a.x = clamp(a.x - nx * h, -RING_CLAMP, RING_CLAMP)
+                a.y = clamp(a.y - ny * h, -RING_CLAMP, RING_CLAMP)
+                b.x = clamp(b.x + nx * h, -RING_CLAMP, RING_CLAMP)
+                b.y = clamp(b.y + ny * h, -RING_CLAMP, RING_CLAMP)
+                moved = True
+        if not moved:
+            break
 
 
 def _own_held_ring(sim, r):
@@ -245,6 +314,7 @@ def step(sim, strats):
             r.macro.update(sim, r)
     resolve(sim)
     update_held(sim)
+    separate_objects(sim)          # goals/rings can't sit inside each other
     for r in sim.robots:
         if r.climbing:
             tier, left = r.climbing

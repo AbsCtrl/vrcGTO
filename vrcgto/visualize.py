@@ -644,8 +644,12 @@ def write_replay(outdir, cfg, red, blue, seed=0, mirror=False):
     return path
 
 
-MIRROR_EXAMPLES = [('sym_default', 'balanced', 'corner-camper'),
-                   ('test_position', 'greedy-rings', 'balanced')]
+# The menu is intentionally focused: the agents worth comparing (the holistic
+# gto, the exploiter, and the balanced baseline) on ASYMMETRIC starts only --
+# symmetric starts just end near 0 and aren't interesting to watch.
+VIZ_STRATEGIES = ['gto', 'copycat', 'balanced']
+VIZ_CONFIGS = ['asym_rings', 'asym_goals', 'test_position']
+MIRROR_EXAMPLES = [('test_position', 'gto', 'copycat')]
 
 
 def build_app(outdir):
@@ -654,9 +658,9 @@ def build_app(outdir):
     datadir = os.path.join(outdir, 'data')
     os.makedirs(datadir, exist_ok=True)
     entries = []
-    for cfg in CONFIGS:
-        for red in STRATEGIES:
-            for blue in STRATEGIES:
+    for cfg in VIZ_CONFIGS:
+        for red in VIZ_STRATEGIES:
+            for blue in VIZ_STRATEGIES:
                 rec = record_match(cfg, red, blue, 0)
                 key = f'{cfg}__{red}_vs_{blue}'
                 fname = key + '.js'
@@ -669,7 +673,7 @@ def build_app(outdir):
                 entries.append({'cfg': cfg, 'red': red, 'blue': blue,
                                 'key': key, 'file': fname,
                                 'margin': rec['frames'][-1]['m']})
-        print(f'  recorded {cfg} ({len(STRATEGIES) ** 2} matchups)')
+        print(f'  recorded {cfg} ({len(VIZ_STRATEGIES) ** 2} matchups)')
     mirrors = []
     for cfg, red, blue in MIRROR_EXAMPLES:
         p = write_replay(outdir, cfg, red, blue, mirror=True)

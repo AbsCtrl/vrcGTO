@@ -36,6 +36,10 @@ WALL_LIM = 72.0 - 11.5   # conservative circumscribed-radius wall clamp
 FRONT_OFF = 8.5
 REAR_OFF = 8.5
 GOAL_CARRY = 13.0        # held goal center sits this far behind robot center
+GOAL_R = 5.0             # mobile-goal base radius (collision)
+RING_R = 3.0             # ring radius (collision)
+GOAL_CLAMP = 70.0        # keep a nudged loose goal on the field
+RING_CLAMP = 71.0
 
 # --- interaction reach ---
 RING_REACH = 5.0         # front point to ring
