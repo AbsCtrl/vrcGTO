@@ -428,6 +428,9 @@ GTO_DEFAULT_W = {
     'stake_value': 1.5,      # weight on harvesting WALL STAKES (the balanced
     #                          lesson: neutral stakes are ~8 pts each, the high
     #                          stake ~10 -- a pure corner game leaves them)
+    'board_focus': 3.0,      # the BOARD robot leaves corners to the committer:
+    #                          its + corner value is damped by 1/(1+board_focus)
+    #                          so it harvests stakes/high instead. 0 = no damp.
 }
 GTO_WEIGHT_KEYS = tuple(GTO_DEFAULT_W)   # stable order for vector <-> dict
 
@@ -725,6 +728,14 @@ class GTO(Strategy):
         self._jam = {}              # idx -> (anchor_x, anchor_y, anchor_tick)
         self._repos = {}            # idx -> tick until which to keep clearing
         self._avoid = {}            # idx -> {macro_key: [until_tick, strikes]}
+        # ROLE SPLIT: the teammate nearest a + corner COMMITS to winning and
+        # holding it -- it delegates to the proven corner-camp routine (which
+        # value-weights alone cannot replicate: beating a camp needs the
+        # evict+secure FSM) -- while the other robot plays gto's value-max
+        # board game (stakes / high stake / goals). This is the coordination
+        # that beats a double-corner-camp.
+        self._committer = {}        # alliance -> robot idx that camps a corner
+        self._camp = DoubleCornerCamp()
 
     # CONTINUOUS-REEVALUATION model. Every tick the value of each action is
     # points / effort, where effort is the travel distance INFLATED by how
@@ -782,6 +793,25 @@ class GTO(Strategy):
         oy = 12.0 if role_of(sim, r) == 0 else -12.0
         return (r.x * 0.4, r.y * 0.4 + oy)
 
+    def _is_committer(self, sim, r):
+        """True if r is the corner-committer -- the teammate starting closest
+        to a + corner. Decided once and cached (roles don't flip mid-match);
+        the camp routine is pinned to that nearest corner. Mirror-exact:
+        nearest-corner distance + robot index are mirror-invariant."""
+        a = r.alliance
+        if a not in self._committer:
+            mates = [o for o in sim.robots if o.alliance == a]
+
+            def nearest(o):
+                return min((hyp(o.x, o.y, cx, cy), ci)
+                           for ci, (cx, cy, s) in enumerate(CORNERS)
+                           if s == 'pos')
+
+            best = min(mates, key=lambda o: (nearest(o)[0], o.idx))
+            self._committer[a] = best.idx
+            self._camp._solo[best.idx] = nearest(best)[1]
+        return r.idx == self._committer[a]
+
     def _avoided(self, sim, r):
         """Set of macro keys this robot is currently skipping (stalled-on
         targets in their cooldown window), pruning stale records."""
@@ -801,6 +831,12 @@ class GTO(Strategy):
         av[key] = [sim.t + window, strikes]
 
     def decide(self, sim, r):
+        # ROLE SPLIT: the corner-committer delegates to the camp routine (win +
+        # hold a corner); only the OTHER robot runs the value-max board game
+        # below. This is what beats a double-corner-camp.
+        if self._is_committer(sim, r):
+            return self._camp.decide(sim, r)
+
         tl = sim.time_left_s()
         opp = 'B' if r.alliance == 'R' else 'R'
         w = self.w
@@ -852,8 +888,7 @@ class GTO(Strategy):
         # robot grabs a nearby ring if empty-handed so it can score the high
         # stake AFTER a tier-3 climb (climbing keeps held rings). Only one robot
         # needs to; if no ring is close, climb on time rather than miss it.
-        if (role_of(sim, r) == 0 and not sim.stakes['high'] and r.climbed == 0
-                and r.ring_count() == 0
+        if (not sim.stakes['high'] and r.climbed == 0 and r.ring_count() == 0
                 and tl <= self._climb_deadline(sim, r) + 5.0):
             ring = nearest_loose_ring(sim, r, r.alliance)
             if ring is not None and hyp(r.x, r.y, ring.x, ring.y) < 22.0:
@@ -907,19 +942,22 @@ class GTO(Strategy):
             if corner_bound and myv > 0 and bank_ready:
                 cx, cy, _ = CORNERS[pc]
                 scarce = w['corner_scarcity'] / max(1, open_pos_corners(sim))
-                add(disc(myv + w['goal_secure'] + scarce,
+                # the board robot leaves corners to its committing teammate and
+                # harvests the board instead -- damp its + corner value.
+                add(disc((myv + w['goal_secure'] + scarce)
+                         / (1.0 + w['board_focus']),
                          self._eff(sim, r, cx, cy), ds),
                     ('b_bank',), corner_flow(sim, r, pc))
-            # willing to DROP this goal to take/clear an opponent's fat +
-            # corner when that swing (~2x their ring value) beats banking
-            # what we hold. The lighter-goal teammate is the one for whom
-            # this wins, so the two naturally split clear-vs-bank; the
-            # let-go cooldown stops us re-grabbing the goal we just dropped.
+            # drop this goal to clear an opponent's fat + corner ONLY when that
+            # swing clearly beats BANKING what we hold (2x our rings, since a
+            # banked goal doubles) -- so we never drop a full goal for a small
+            # clear (that was the "drops the goal for no reason"). The follow-
+            # through steal below is at full value so the drop is never wasted.
             if tl > PROTECT_S:
                 tgt = stealable_pos_corner_goal(sim, r)
                 if tgt is not None:
                     ov = goal_ring_value(sim, tgt, opp)
-                    if w['steal'] * ov > myv + w['goal_secure']:
+                    if w['steal'] * ov > 2.0 * myv + w['goal_secure']:
                         add(disc(w['steal'] * ov,
                                  self._eff(sim, r, tgt.x, tgt.y), ds),
                             ('A_clearcorner',), ReleaseGoal())
@@ -988,13 +1026,12 @@ class GTO(Strategy):
                 gy = gd.y - (13.0 if gd.y > 0 else -13.0)
                 add(disc(w['steal'] * myv, hyp(r.x, r.y, gx, gy), ds),
                     ('B_defend',), Guard(gx, gy, 'defend'))
-            # grab a free goal -- but the one ASSIGNED to us (teammates split
-            # the free goals by who is best placed), so we don't both rush the
-            # same one or chase one a teammate is closer to. Scarcer = worth
-            # more.
-            ag = assigned_goal(sim, r)
-            fg = sim.goals[ag] if (ag is not None and ag != cooldown_gid) \
-                else None
+            # grab a free goal to HOLD -- a held goal is a scoring asset (load
+            # rings, bank later) AND denies it to the opponent, so the board
+            # robot should rarely be empty-handed while a free goal sits out.
+            # It is the only value-max robot (its teammate camps a corner), so
+            # it just takes the nearest free goal rather than splitting them.
+            fg = nearest_free_goal(sim, r, exclude=cooldown_gid)
             if fg is not None:
                 val = w['goal_base'] + w['scarcity'] / max(1,
                                                            free_goal_count(sim))

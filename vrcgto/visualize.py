@@ -15,6 +15,7 @@ Usage:
 import argparse
 import json
 import os
+import time
 
 from .record import record_match
 from .configs import CONFIGS
@@ -150,6 +151,8 @@ function drawField(g, fr, alliances){
 # ----------------------------------------------------------- explorer app
 APP_TEMPLATE = r'''<!doctype html>
 <html><head><meta charset="utf-8"><title>vrcGTO — match explorer</title>
+<meta http-equiv="Cache-Control" content="no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0">
 <style>
  *{box-sizing:border-box}
  body{font-family:system-ui,'Segoe UI',sans-serif;background:#14161a;
@@ -234,8 +237,9 @@ APP_TEMPLATE = r'''<!doctype html>
   <div id="sections"></div>
  </aside>
 </div>
-<script src="data/manifest.js"></script>
+<script src="data/manifest.js?v=__BUILD__"></script>
 <script>
+const BUILD = "__BUILD__";
 __FIELD_JS__
 let rec = null, N = 0, f = 0, playing = false, last = null, acc = 0;
 let segs = [], segIdx = [], segEls = [], curEls = [], activeSeg = [];
@@ -409,7 +413,7 @@ function loadMatch(entry){
   }
   titleEl.textContent = "loading " + entry.file + " …";
   const sc = document.createElement("script");
-  sc.src = "data/" + entry.file;
+  sc.src = "data/" + entry.file + "?v=" + BUILD;
   sc.onload = function(){ init(window.__MATCHES[entry.key]); };
   sc.onerror = function(){
     titleEl.textContent = "failed to load data/" + entry.file;
@@ -689,9 +693,12 @@ def build_app(outdir):
                   separators=(',', ':'))
         fh.write(';\n')
     path = os.path.join(outdir, 'app.html')
+    build = str(int(time.time()))         # cache-buster: forces browsers to
+    #                                       reload data/*.js after a regenerate
     with open(path, 'w', encoding='utf-8') as fh:
-        fh.write(APP_TEMPLATE.replace('__FIELD_JS__', FIELD_JS))
-    print('  wrote', path)
+        fh.write(APP_TEMPLATE.replace('__FIELD_JS__', FIELD_JS)
+                             .replace('__BUILD__', build))
+    print('  wrote', path, '(build', build + ')')
     return path
 
 

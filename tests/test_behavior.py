@@ -7,6 +7,7 @@ Run:  python -m tests.test_behavior   (or pytest)
 """
 import sys
 import os
+import math
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -187,7 +188,12 @@ def test_gto_defends_banked_corner():
     for _ in range(60):
         step(sim, strats)
         for r in sim.robots[:2]:
-            if r.macro and r.macro.key == ('guard', 'defend'):
+            # a gto robot holds the corner mouth -- either the value-max
+            # 'defend' or the corner-committer's 'camp' (the role split defends
+            # by camping). Tag-agnostic: assert the BEHAVIOR, not the macro tag.
+            if (r.macro and r.macro.key[0] == 'guard'
+                    and r.macro.key[1] in ('defend', 'camp')
+                    and math.hypot(r.x + 66.0, r.y - 66.0) < 26.0):
                 saw_defend = True
     assert saw_defend, 'gto never guarded its threatened + corner'
 
